@@ -12,7 +12,7 @@
 ```json
 {
   "case_id": "<从 /input/case.json 原样复制，禁止 runtime-assigned 或占位>",
-  "subscription": { "question": "...", "sources": ["..."], "query": "...", "timezone": "...", "window": { "start": "...", "end": "..." } },
+  "subscription": { "research_question": "...", "query": "...", "timezone": "...", "prior_snapshot_id": "...", "window": { "start": "...", "end": "..." }, "sources": ["prior","crossref","europepmc","arxiv","reference-graph"] },
   "results": [
     { "stable_key": "...", "key_type": "doi|arxiv|title-author-year", "classification": "new|version_update|correction_or_retraction|previously_seen|uncertain",
       "title": "...", "declared_date": "...", "publication_date": "...", "delayed_index": true/false,
@@ -21,9 +21,15 @@
   "evidence": [ { "query": "...", "prior_snapshot_id": "...", "window": {"start":"...","end":"..."}, "decision": "...", "stable_key": "...", "source_locations": ["..."] } ],
   "status": { "state": "ok|partial|empty_window|error|non_replayable", "warnings": ["..."], "errors": ["..."] },
   "uncertainty": [ { "record": "...", "issue": "...", "handling": "..." } ],
-  "change_record": { "prior_snapshot_id": "...", "current_snapshot_ids": ["..."], "counts": {"new":N,"version_update":N,"correction_or_retraction":N,"previously_seen":N,"uncertain":N}, "dedup_actions": ["..."], "reminder_keys": [["..."]], "rerun_note": "replayable|non_replayable（原因）" }
+  "change_record": { "prior_snapshot_id": "...", "current_snapshot_ids": ["crossref.json","europepmc.json","arxiv.json","reference-graph.json"], "counts": {"new":N,"version_update":N,"correction_or_retraction":N,"previously_seen":N,"uncertain":N}, "dedup_actions": ["..."], "reminder_keys": ["dryrun-case-001#query#start#end#stable_key#classification"], "rerun_note": "replayable|non_replayable（原因）" }
 }
 ```
+
+## 字段口径备注（与本工作包其他文件保持一致）
+
+- `subscription.research_question`（不是 `question`）；`subscription.sources` 用源名字符串数组；加 `prior_snapshot_id` 便于回放。
+- `change_record.current_snapshot_ids` 是**复数**源标识数组（对比 SKILL.md 示例里的单数 `current_snapshot_id`，以本文件复数形式为准）。
+- `change_record.reminder_keys` 是**平铺的字符串数组**（每个元素是一条由 `#` 拼接的提醒键字符串），与 `references/reminder-rules.md` 保持一致，不是嵌套数组。
 
 ## 诚实性要求
 

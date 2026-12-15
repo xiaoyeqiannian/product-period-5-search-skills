@@ -49,17 +49,17 @@ The three fixed cases are source-bound: each ships actual scientific records wit
 
 4. **Diff current vs prior.** A record belongs to the current window if its declared import/index date falls in `[start, end)` (or matches the case's stated recency rule). Classify each record per `references/normalization-and-dedup.md` §6:
    - `new`: in the current window and absent from the prior snapshot;
-   - `version_update`: same key already in prior, with a newer version and changed content/version field;
-   - `correction_or_retraction`: an explicit correction, erratum, or retraction notice for a key;
-   - `previously_seen`: key already in prior with no new content;
+   - `version_update`: the stable key is already in the prior snapshot AND there is an EXPLICIT newer-version signal — a relation edge among `is-version-of` / `version-of` / `update-to` / `has-update` pointing at this key, or a `version` / `revision` / `edition` field whose value differs from the prior record's. A title/metadata delta or a newer index date alone is NOT a version_update.
+   - `correction_or_retraction`: an explicit correction, erratum, or retraction notice (its own record with its own key) targeting another key;
+   - `previously_seen`: key already in prior with NO explicit version/update signal — even if the current title/metadata differs from the prior record. Record that metadata delta in `evidence` and `uncertainty`; do NOT treat it as a new version.
    - `uncertain`: not decidable (missing/null date, conflicting metadata, unresolved equivalence).
    A delayed-index record (old publication newly imported) must be annotated (`delayed_index: true`) and reported separately from publication recency — do not drop it silently.
 
-5. **Deduplicate and merge.** Merge records only when the stable key matches or the evidence explicitly proves equivalence (DOI↔arXiv, preprint↔published version, same paper across sources), per `references/normalization-and-dedup.md` §5. Keep every source location for each merged record. Never merge on fuzzy title similarity alone.
+5. **Deduplicate and merge.** Merge records only when the stable key matches or the evidence explicitly proves equivalence (DOI↔arXiv, preprint↔published version, same paper across sources), per `references/normalization-and-dedup.md` §5. Keep every source location for each merged record. Write `source_locations` as a list of source-name strings (e.g. `["crossref","arxiv"]`); put the raw record pointer/path in `evidence` instead of nesting objects inside `source_locations`. Never merge on fuzzy title similarity alone.
 
 6. **Order.** Sort candidates by the declared date field (never infer a missing date), then by stable key, for determinism.
 
-7. **Remind by rule (idempotent).** Follow `references/reminder-rules.md`: build a reminder key from `(case_id, subscription query, window.start, window.end, stable_key, classification)`. Emit at most one reminder per key. Suppress `previously_seen`; group multiple source locations of one key into a single reminder; keep `version_update` / `correction_or_retraction` reminders distinct from `new`. Persist the emitted-key list in `change_record` so a rerun on the same input yields zero additional reminders.
+7. **Remind by rule (idempotent).** Follow `references/reminder-rules.md`: build a reminder key from `(case_id, subscription query, window.start, window.end, stable_key, classification)` and serialize it as a single string. Emit at most one reminder per key. Suppress `previously_seen` AND `uncertain` (their keys are not reminder-worthy); group multiple source locations of one key into a single reminder; keep `version_update` / `correction_or_retraction` reminders distinct from `new`. Persist the emitted-key list in `change_record` so a rerun on the same input yields zero additional reminders.
 
 8. **Write `/app/output/result.json`** with every `output_contract` field (or the fallback keys) plus a true `case_id`, honest `status` (`state`, `warnings`, `errors`), `uncertainty` (missing metadata, conflicts, permission/access issues, unresolved equivalences), and `change_record` (prior snapshot id, current snapshot id, counts, dedup actions, reminder keys). See `references/result-schema.md`.
 

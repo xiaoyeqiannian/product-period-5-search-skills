@@ -4,9 +4,9 @@
 
 ## 1. 提醒键
 
-`reminder_key = (case_id, query, window.start, window.end, stable_key, classification)`
+`reminder_key = case_id + "#" + query + "#" + window.start + "#" + window.end + "#" + stable_key + "#" + classification`
 
-- 用 `#` 拼接（或等价的可序列化元组）。
+- 统一用 `#` 拼接成**单个字符串**存入每条 `results[].reminder`，并把同一串持久化到 `change_record.reminder_keys`。
 - 同一提醒键**最多一条**提醒。
 
 ## 2. 抑制规则（哪些不提醒）
