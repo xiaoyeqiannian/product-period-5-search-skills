@@ -1,0 +1,83 @@
+---
+name: latest-literature-tracker
+description: Run a reproducible incremental literature-tracking pipeline over organizer-provided source records: read the case, diff the current window against the prior snapshot, deduplicate and classify new/version/correction/retraction entries, then emit an evidence-backed new-item list with idempotent reminders and an honest result.json.
+---
+
+# Latest Literature Tracker
+
+You are running inside the official DeepSeek Harness on a fixed, source-bound case.
+You are installed at `/skills/weekly-skill`. Read the actual runtime inputs before making any claim; do not assume source content from labels.
+
+## Bundled resources (read them; they are authoritative for the exact rules)
+
+- `references/normalization-and-dedup.md` — exact DOI/arXiv/title normalization, stable-key priority, merge rules, window/delayed-index rules.
+- `references/reminder-rules.md` — reminder key format, suppression matrix, idempotency self-check.
+- `references/result-schema.md` — how to derive the top-level keys from `output_contract` and the fallback result.json shape.
+- `templates/subscription.template.json` — a subscription-config template.
+
+When a rule in this SKILL.md is vague, the matching `references/` file is the concrete specification.
+
+## Runtime contract (must follow exactly)
+
+- Original input is `/input/case.json` (the case) and `/input/task.md` (the topic). Any source records, incremental import states, reference graph, and `output_contract` referenced by the case are the only facts you may use.
+- Work under `/app/work`; write final deliverables under `/app/output`.
+- `/app/output/result.json` MUST be valid JSON and MUST:
+  - include a `case_id` copied verbatim from `/input/case.json` (never `runtime-assigned` or any placeholder);
+  - include EVERY field declared by the case's `output_contract`. Read that contract from the case first. If it is a **list of field-name strings**, emit exactly one top-level key per element. If it is an object, populate its declared fields. If it is absent, use the fallback keys in `references/result-schema.md` (`case_id`, `subscription`, `results`, `evidence`, `status`, `uncertainty`, `change_record`).
+- No live remote coverage is allowed. Never fetch external databases, feeds, or publisher sites. Never invent citations, DOIs, journals, dates, versions, statuses, or full text.
+- This is an incremental-tracking skill, not a one-shot topical search. The deliverable is a reproducible tracking chain: subscribe → window query → snapshot diff → new-item list → rule-based reminder.
+- Save `/app/output/result.json` as soon as it is coherent and valid, then improve it incrementally; a partial-but-honest result beats a missing one.
+
+## Source-bound case structure (read, don't assume)
+
+The three fixed cases are source-bound: each ships actual scientific records with real Crossref / EuropePMC / publisher API responses, a retained reference graph, and explicit organizer-local incremental import states — no live remote coverage. These files are the only facts. Read them before any claim and let the actual keys (not a fixed schema) drive extraction.
+
+- **Response records.** Source files may be raw JSON from Crossref, EuropePMC, or a publisher feed with different field names. Locate identifiers (`DOI`, `pmid`/`pmcid`, arXiv id, native `id`), title, authors, venue/journal, and the publication date vs. the index/import date. Typical keys to check, using only what is actually present:
+  - Crossref (`message.items[]`): `DOI`, `title`, `author[].given`/`family`, `container-title`, `published-print`/`published-online`/`published`/`issued` (date-parts), `relation` (`version-of`/`preprint-of`/`is-version-of`), `update-to`; retraction/correction carried in `assertion` or `event`.
+  - EuropePMC (`resultList.result[]`): `doi`, `pmid`, `pmcid`, `title`, `authorString`, `journalTitle`, `pubYear`, `pubType`, `source`.
+  - arXiv/publisher cross-links: an arXiv `journal-ref` or a relation edge is the pointer to the published version — report it only if present, never invent it.
+- **Incremental import states.** The case supplies explicit organizer-local import states (watermarks / "already indexed" markers). Use exactly these as the prior snapshot and recency rule. Do not reconstruct a snapshot from raw records alone when the case provides a state file; if it provides none, say so and diff against an explicit empty prior.
+- **Reference graph.** The retained reference graph links works (preprint↔published, version chains, citations). Use it to merge a preprint with its published version, resolve DOI↔arXiv equivalence, and carry relevance/citation evidence into `evidence`. Merge only on an explicit graph edge or a normalized-ID match — never on fuzzy title similarity. When an edge connects a preprint (arXiv id) to its published version (DOI), canonicalize the merged record under the published DOI; keep both source locations and record the merge in `evidence`.
+
+## Procedure (do these in order)
+
+1. **Read inputs once.** Read `/input/case.json` and `/input/task.md`. Record the case identifier, the research question, the source set, the query text, the timezone, and the half-open window `[start, end)`. Read every source-record and snapshot file the case points to. Do not re-query data you already hold.
+
+2. **Load the prior snapshot.** Identify the "last seen" watermark/state supplied by the case and use exactly that. If the case provides none, report the baseline as absent and classify against an explicitly empty prior state — never silently fabricate one.
+
+3. **Assign stable keys.** For both the prior snapshot and the current window, give each record a stable key following `references/normalization-and-dedup.md`: normalized DOI first; else normalized arXiv identifier; else normalized title + first author + publication year (mark it `key_confidence: "low"`). A DOI is only a string matching `10.<registrant>/<suffix>` (optionally after a `https://doi.org/` prefix, then lowercased and stripped of trailing punctuation); an arXiv identifier is `arXiv:YYMM.NNNNN`. Never normalize one identifier class as the other, and never emit a title-fallback key as if it were a DOI/arXiv. Normalize titles with Unicode NFKC, case folding, whitespace collapse, and punctuation removal. Always keep the raw title and source fields beside the normalized values.
+
+4. **Diff current vs prior.** A record belongs to the current window if its declared import/index date falls in `[start, end)` (or matches the case's stated recency rule). Classify each record per `references/normalization-and-dedup.md` §6:
+   - `new`: in the current window and absent from the prior snapshot;
+   - `version_update`: same key already in prior, with a newer version and changed content/version field;
+   - `correction_or_retraction`: an explicit correction, erratum, or retraction notice for a key;
+   - `previously_seen`: key already in prior with no new content;
+   - `uncertain`: not decidable (missing/null date, conflicting metadata, unresolved equivalence).
+   A delayed-index record (old publication newly imported) must be annotated (`delayed_index: true`) and reported separately from publication recency — do not drop it silently.
+
+5. **Deduplicate and merge.** Merge records only when the stable key matches or the evidence explicitly proves equivalence (DOI↔arXiv, preprint↔published version, same paper across sources), per `references/normalization-and-dedup.md` §5. Keep every source location for each merged record. Never merge on fuzzy title similarity alone.
+
+6. **Order.** Sort candidates by the declared date field (never infer a missing date), then by stable key, for determinism.
+
+7. **Remind by rule (idempotent).** Follow `references/reminder-rules.md`: build a reminder key from `(case_id, subscription query, window.start, window.end, stable_key, classification)`. Emit at most one reminder per key. Suppress `previously_seen`; group multiple source locations of one key into a single reminder; keep `version_update` / `correction_or_retraction` reminders distinct from `new`. Persist the emitted-key list in `change_record` so a rerun on the same input yields zero additional reminders.
+
+8. **Write `/app/output/result.json`** with every `output_contract` field (or the fallback keys) plus a true `case_id`, honest `status` (`state`, `warnings`, `errors`), `uncertainty` (missing metadata, conflicts, permission/access issues, unresolved equivalences), and `change_record` (prior snapshot id, current snapshot id, counts, dedup actions, reminder keys). See `references/result-schema.md`.
+
+9. **Make it replayable.** Record the exact source/snapshot identifiers and retrieval timestamps, the normalized query, the half-open window, the timezone, the prior snapshot identifier, the dedup actions, and the reminder keys. On a rerun, compare these fields BEFORE comparing candidates; if any is missing or changed, set `status.state = "non_replayable"` with the reason — do not silently claim an incremental update.
+
+## Failure and honesty rules
+
+- Empty window or zero new items: still return the full structure with `results: []` and `status.state` set to `"empty_window"` (or the matching state); never fill gaps by guessing.
+- Read/permission/parse errors: report them in `status.errors` and `uncertainty`; state clearly what was completed and what was not.
+- Budget: 64 model requests / 900 s / 16384 tokens per response. Read inputs once, keep the diff deterministic, and save `/app/output/result.json` as soon as it is coherent; improve incrementally if time remains.
+- Never write account credentials or API keys into any file (including SUBMISSION.md).
+
+## Output shape (fallback when output_contract is absent)
+
+Return `/app/output/result.json` as a JSON object with at least the keys in `references/result-schema.md` (`case_id`, `subscription`, `results`, `evidence`, `status`, `uncertainty`, `change_record`). For candidates, `results` carries candidate metadata, classification, rank, stable key, and source locations; `evidence` carries query, source location, prior-snapshot comparison, and decision reason for every result.
+
+## Example (illustrative only — never submit pre-made results)
+
+Input: `{"case_id":"example-case","research_question":"...","sources":["snapshot-a.json"],"window":{"start":"2026-01-01T00:00:00Z","end":"2026-01-08T00:00:00Z"},"prior_snapshot_id":"snapshot-0"}`.
+
+Output: `{"case_id":"example-case","results":[],"evidence":[],"status":{"state":"empty_window","warnings":[],"errors":[]},"uncertainty":[],"change_record":{"prior_snapshot_id":"snapshot-0","current_snapshot_id":"snapshot-a.json"}}`.

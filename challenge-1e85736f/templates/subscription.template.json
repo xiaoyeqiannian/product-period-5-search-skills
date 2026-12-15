@@ -1,0 +1,18 @@
+{
+  "subscription": {
+    "name": "<订阅名，可选>",
+    "research_question": "<要持续追踪的研究问题>",
+    "query": "<规范化检索式>",
+    "timezone": "UTC",
+    "window": { "start": "YYYY-MM-DDTHH:MM:SSZ", "end": "YYYY-MM-DDTHH:MM:SSZ" },
+    "sources": [
+      { "name": "prior", "role": "prior_snapshot", "path": "sources/snapshot-N.json" },
+      { "name": "crossref", "role": "current_window", "path": "sources/crossref.json" },
+      { "name": "europepmc", "role": "current_window", "path": "sources/europepmc.json" },
+      { "name": "arxiv", "role": "current_window", "path": "sources/arxiv.json" },
+      { "name": "reference-graph", "role": "reference_graph", "path": "sources/reference-graph.json" }
+    ],
+    "prior_snapshot_id": "snapshot-0",
+    "recency_rule": "record.index_date within window [start, end) 或 case 声明的规则"
+  }
+}
