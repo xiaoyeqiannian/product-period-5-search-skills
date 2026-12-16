@@ -1,0 +1,22 @@
+{
+  "query": "exact query as issued",
+  "source": {"id": "organizer-response-or-file", "locator": "path-or-record-id"},
+  "candidate": {
+    "title": "verbatim metadata title",
+    "screening_status": "included",
+    "eligibility_reason": "one sentence tied to the question",
+    "rank": {"relevance": 0, "design_fit": 0, "evidence_availability": 0, "metadata_completeness": 0, "total": 0}
+  },
+  "evidence": [
+    {
+      "dimension": "sampling",
+      "judgment": "insufficient_evidence",
+      "evidence_quote": "short verbatim passage or empty string",
+      "location": "page/section/table/paragraph anchor",
+      "risk_level": "insufficient_evidence",
+      "uncertainty": "what is missing and why it matters"
+    }
+  ],
+  "status": "completed",
+  "unresolved": []
+}
