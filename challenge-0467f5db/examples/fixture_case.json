@@ -1,0 +1,340 @@
+{
+  "_README": "LOCAL SELF-TEST FIXTURE ONLY. Not an official case, not a whiteboard, not a benchmark answer. All DOIs use the reserved 10.0000/fixture.* prefix so they cannot collide with real records. Purpose: exercise every code path of coverage_analysis.py (strict/fuzzy hit, 5 gap classes, supplementary rounds, matrix, previews) with hand-checkable numbers.",
+  "case_id": "LOCAL-FIXTURE-COVERAGE-001",
+  "research_question": "Which microbiome-linked factors modify immunotherapy response in melanoma?",
+  "search_scope": {
+    "databases": [
+      "EuropePMC",
+      "Crossref"
+    ],
+    "year_window": [
+      2010,
+      2022
+    ],
+    "language": "en"
+  },
+  "reference_set_version": "fixture-v1-frozen",
+  "reference_set": [
+    {
+      "id": "R01",
+      "doi": "10.0000/fixture.001",
+      "title": "Gut microbiome melanoma immunotherapy response",
+      "authors": [
+        "Ada F"
+      ],
+      "year": 2015,
+      "source": "EuropePMC",
+      "availability": "full_text",
+      "included_reason": "reports direct association"
+    },
+    {
+      "id": "R02",
+      "doi": "10.0000/fixture.002",
+      "title": "Microbiota checkpoint blockade response",
+      "authors": [
+        "Bo G"
+      ],
+      "year": 2016,
+      "source": "EuropePMC",
+      "availability": "full_text",
+      "included_reason": "cohort replication"
+    },
+    {
+      "id": "R03",
+      "doi": "10.0000/fixture.003",
+      "title": "Cohort profiling of melanoma immunotherapy",
+      "authors": [
+        "Cy H"
+      ],
+      "year": 2018,
+      "source": "Crossref",
+      "availability": "full_text",
+      "included_reason": "large cohort"
+    },
+    {
+      "id": "R04",
+      "doi": "10.0000/fixture.004",
+      "title": "Microbial sequencing immunotherapy cohort",
+      "authors": [
+        "Di I"
+      ],
+      "year": 2019,
+      "source": "Crossref",
+      "availability": "full_text",
+      "included_reason": "sequencing evidence"
+    },
+    {
+      "id": "R05",
+      "doi": "10.0000/fixture.005",
+      "title": "Gut microbiota melanoma checkpoint response",
+      "authors": [
+        "Ed J"
+      ],
+      "year": 2016,
+      "source": "EuropePMC",
+      "availability": "full_text",
+      "included_reason": "mechanistic"
+    },
+    {
+      "id": "R06",
+      "doi": "10.0000/fixture.006",
+      "title": "Gut microbiome melanoma immunotherapy resistance",
+      "authors": [
+        "Fi K"
+      ],
+      "year": 2020,
+      "source": "EuropePMC",
+      "availability": "full_text",
+      "included_reason": "negative/non-response axis"
+    },
+    {
+      "id": "R07",
+      "doi": "10.0000/fixture.007",
+      "title": "Melanoma immunotherapy cohort profiling",
+      "authors": [
+        "Gu L"
+      ],
+      "year": 2017,
+      "source": "EuropePMC",
+      "availability": "full_text",
+      "abstract": "Gut microbiome melanoma immunotherapy response measured in extended cohort.",
+      "included_reason": "supplementary profiling"
+    },
+    {
+      "id": "R08",
+      "doi": "10.0000/fixture.008",
+      "title": "Microbial metabolomics melanoma response",
+      "authors": [
+        "Hy M"
+      ],
+      "year": 2001,
+      "source": "EuropePMC",
+      "availability": "full_text",
+      "included_reason": "historical first report"
+    },
+    {
+      "id": "R09",
+      "doi": "10.0000/fixture.009",
+      "title": "Gut microbiome immunotherapy response",
+      "authors": [
+        "Ir N"
+      ],
+      "year": 2014,
+      "source": "Scopus",
+      "availability": "full_text",
+      "included_reason": "source-specific record"
+    },
+    {
+      "id": "R10",
+      "title": "Microbiota sequencing melanoma response",
+      "authors": [
+        "Jo O"
+      ],
+      "year": 2013,
+      "source": "EuropePMC",
+      "availability": "full_text",
+      "included_reason": "identifier incomplete in source"
+    },
+    {
+      "id": "R11",
+      "doi": "10.0000/fixture.011",
+      "title": "Gut microbiome melanoma checkpoint profiling",
+      "authors": [
+        "Ka P"
+      ],
+      "year": 2012,
+      "source": "Crossref",
+      "availability": "retracted",
+      "included_reason": "included for completeness, later retracted"
+    },
+    {
+      "id": "R12",
+      "doi": "10.0000/fixture.012",
+      "title": "Microbial cohort immunotherapy response",
+      "authors": [
+        "Lu Q"
+      ],
+      "year": 2021,
+      "source": "EuropePMC",
+      "availability": "full_text",
+      "included_reason": "recent replication"
+    }
+  ],
+  "queries": [
+    {
+      "query_id": "Q1",
+      "database": "EuropePMC",
+      "expression": "gut microbiome melanoma immunotherapy response",
+      "fields": [
+        "title"
+      ],
+      "year_from": 2010,
+      "year_to": 2022
+    },
+    {
+      "query_id": "Q2",
+      "database": "Crossref",
+      "expression": "microbiota checkpoint blockade cohort",
+      "fields": [
+        "title"
+      ],
+      "year_from": 2010,
+      "year_to": 2022
+    },
+    {
+      "query_id": "Q3",
+      "database": "EuropePMC",
+      "expression": "microbial profiling sequencing metabolomics",
+      "fields": [
+        "title"
+      ],
+      "year_from": 2010,
+      "year_to": 2022
+    }
+  ],
+  "retrieved": [
+    {
+      "record_id": "D01",
+      "database": "EuropePMC",
+      "query_id": "Q1",
+      "doi": "10.0000/fixture.001",
+      "title": "Gut microbiome melanoma immunotherapy response",
+      "authors": [
+        "Ada F"
+      ],
+      "year": 2015
+    },
+    {
+      "record_id": "D02",
+      "database": "EuropePMC",
+      "query_id": "Q1",
+      "doi": "10.0000/fixture.002",
+      "title": "Microbiota checkpoint blockade response",
+      "authors": [
+        "Bo G"
+      ],
+      "year": 2016
+    },
+    {
+      "record_id": "D03",
+      "database": "Crossref",
+      "query_id": "Q2",
+      "doi": "10.0000/fixture.003",
+      "title": "Cohort profiling of melanoma immunotherapy",
+      "authors": [
+        "Cy H"
+      ],
+      "year": 2018
+    },
+    {
+      "record_id": "D04",
+      "database": "Crossref",
+      "query_id": "Q2",
+      "doi": "10.0000/fixture.004",
+      "title": "Microbial sequencing immunotherapy cohort",
+      "authors": [
+        "Di I"
+      ],
+      "year": 2019
+    },
+    {
+      "record_id": "D05",
+      "database": "EuropePMC",
+      "query_id": "Q1",
+      "title": "Gut microbiota melanoma immune checkpoint response",
+      "authors": [
+        "Xx Z"
+      ],
+      "year": 2016
+    },
+    {
+      "record_id": "D06",
+      "database": "EuropePMC",
+      "query_id": "Q3",
+      "doi": "10.0000/fixture.012",
+      "title": "Microbial cohort immunotherapy response",
+      "authors": [
+        "Lu Q"
+      ],
+      "year": 2021
+    },
+    {
+      "record_id": "D07",
+      "database": "Crossref",
+      "query_id": "Q2",
+      "doi": "10.0000/fixture.901",
+      "title": "Cardiac surgery outcomes in elderly patients",
+      "authors": [
+        "No T"
+      ],
+      "year": 2018
+    },
+    {
+      "record_id": "D08",
+      "database": "EuropePMC",
+      "query_id": "Q1",
+      "doi": "10.0000/fixture.902",
+      "title": "Health economics of screening programmes",
+      "authors": [
+        "Ot U"
+      ],
+      "year": 2016
+    },
+    {
+      "record_id": "D09",
+      "database": "Crossref",
+      "query_id": "Q2",
+      "doi": "10.0000/fixture.903",
+      "title": "Materials fatigue in turbine blades",
+      "authors": [
+        "Pa V"
+      ],
+      "year": 2020
+    }
+  ],
+  "topic_clusters": {
+    "microbiome": [
+      "microbiome",
+      "microbiota",
+      "gut",
+      "microbial",
+      "bacteria",
+      "metabolomics"
+    ],
+    "immunotherapy": [
+      "immunotherapy",
+      "checkpoint",
+      "response",
+      "blockade",
+      "melanoma"
+    ],
+    "methods": [
+      "sequencing",
+      "cohort",
+      "profiling"
+    ]
+  },
+  "reference_graph": {
+    "R01": [
+      "R06",
+      "R08"
+    ],
+    "R03": [
+      "R11"
+    ],
+    "R12": [
+      "R05",
+      "R07"
+    ]
+  },
+  "output_contract": {
+    "coverage": "coverage rate with numerator/denominator and per-reference hit status",
+    "reference_set": "frozen reference set used as denominator",
+    "gaps": "per-miss classification with concrete query/database/field/window evidence",
+    "supplementary_search": "new queries, newly retrieved items, marginal gain, stop reason",
+    "candidate_literature": "retrieved candidate records with source and query provenance",
+    "evidence": "recomputable rules and file references",
+    "status": "completed / not completed / errors",
+    "uncertainty": "explicit uncertainties and limits"
+  }
+}
