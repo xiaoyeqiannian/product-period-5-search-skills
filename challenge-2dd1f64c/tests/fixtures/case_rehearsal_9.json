@@ -1,0 +1,107 @@
+{
+  "case_id": "REHEARSAL-LITSCREEN-2026-0001",
+  "title": "Synthetic rehearsal fixture (NOT an organizer case)",
+  "research_question": "Does vitamin D supplementation reduce respiratory tract infection incidence in adults?",
+  "queries": [
+    "vitamin D supplementation respiratory tract infection adults randomized trial"
+  ],
+  "output_contract": {
+    "type": "object",
+    "required": ["case_id", "status", "queries", "screening", "ranked", "evidence", "conflicts", "uncertainty", "changes"],
+    "properties": {
+      "case_id": {"type": "string"},
+      "status": {"type": "string"},
+      "queries": {"type": "array"},
+      "screening": {"type": "array"},
+      "ranked": {"type": "array"},
+      "evidence": {"type": "array"},
+      "conflicts": {"type": "array"},
+      "deduplication": {"type": "object"},
+      "uncertainty": {"type": "array"},
+      "changes": {"type": "array"}
+    }
+  },
+  "candidates": [
+    {
+      "record_id": "search09-r01",
+      "title": "Vitamin D supplementation to prevent acute respiratory tract infections: systematic review and meta-analysis of individual participant data",
+      "abstract": "We examined whether vitamin D supplementation reduces acute respiratory tract infection in adults. Randomized trials and observational cohorts were pooled; incidence was lower among adults receiving supplementation.",
+      "year": 2017,
+      "venue": "BMJ",
+      "doi": "10.1136/bmj.i6583",
+      "authors": "Martineau AR, et al."
+    },
+    {
+      "record_id": "search09-r02",
+      "title": "Randomized trial of vitamin D supplementation for prevention of acute respiratory infections in adults",
+      "abstract": "A randomized controlled trial in adults tested vitamin D supplementation against placebo for prevention of acute respiratory infection; incidence of infection was the primary endpoint.",
+      "year": 2019,
+      "venue": "Journal of Infectious Disease Trials",
+      "doi": "10.1000/jidt.2019.002",
+      "authors": "Chen L, et al."
+    },
+    {
+      "record_id": "search09-r03",
+      "title": "Randomized trial of vitamin D supplementation for prevention of acute respiratory infections in adults (preprint)",
+      "abstract": "Preprint version of a randomized controlled trial in adults on vitamin D supplementation for acute respiratory infection prevention.",
+      "year": 2018,
+      "venue": "medRxiv",
+      "doi": "10.1101/2018.08.15.20012345",
+      "authors": "Chen L, et al."
+    },
+    {
+      "record_id": "search09-r04",
+      "title": "Vitamin D and respiratory health in children: a prospective cohort study",
+      "abstract": "This prospective cohort study of children evaluated vitamin D status and respiratory tract infection frequency in childhood.",
+      "year": 2015,
+      "venue": "Pediatric Pulmonology",
+      "doi": "10.1000/pp.2015.004",
+      "authors": "Novak P, et al."
+    },
+    {
+      "record_id": "search09-r05",
+      "title": "Effects of vitamin D on innate immune function: in vitro studies",
+      "abstract": "In vitro experiments examined how vitamin D modulates innate immune signalling in cultured respiratory epithelial cells.",
+      "year": 2012,
+      "venue": "Immunology Letters",
+      "doi": "10.1000/il.2012.011",
+      "authors": "Garcia M, et al."
+    },
+    {
+      "record_id": "search09-r06",
+      "title": "Sunscreen use and skin cancer risk in fair-skinned populations",
+      "abstract": "A cohort study of sunscreen use and melanoma risk.",
+      "year": 2010,
+      "venue": "Dermatology",
+      "doi": "10.1000/derm.2010.009",
+      "authors": "Smith J, et al."
+    },
+    {
+      "record_id": "search09-r07",
+      "title": "Vitamin D supplementation in adults with asthma: a randomized controlled trial",
+      "abstract": "Adults with asthma were randomized to vitamin D supplementation or placebo; respiratory infection exacerbations were recorded.",
+      "year": 2014,
+      "venue": "Thorax",
+      "doi": "10.1000/thorax.2014.021",
+      "authors": "Ali R, et al."
+    },
+    {
+      "record_id": "search09-r08",
+      "title": "Zinc supplementation for the common cold: a randomized trial",
+      "abstract": "A randomized trial assessed zinc supplementation for reducing common cold duration in adults.",
+      "year": 2018,
+      "venue": "Cochrane-ish Trials",
+      "doi": "10.1000/zinc.2018.003",
+      "authors": "Brown K, et al."
+    },
+    {
+      "record_id": "search09-r09",
+      "title": "Vitamin D deficiency and respiratory infections: conflicting evidence from two cohorts",
+      "abstract": "Two adult cohorts gave conflicting estimates of the association between vitamin D deficiency and respiratory tract infection; conflicting opinions are documented.",
+      "year": 2020,
+      "venue": "Epidemiology",
+      "doi": "10.1000/epi.2020.017",
+      "authors": "Dubois C, et al."
+    }
+  ]
+}
