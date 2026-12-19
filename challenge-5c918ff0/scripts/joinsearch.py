@@ -21,6 +21,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -553,17 +554,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         # environment/resources.yaml manifest, prefer them over a live query.
         material = {}
         hits: List[str] = []
+        import import_responses
+        declared = import_responses.declares_material(case)
         try:
-            import import_responses  # noqa: F811
             material, hits = import_responses.ingest_case(
                 case, os.path.dirname(os.path.abspath(args.input)))
-        except Exception:  # noqa: BLE001 - auto-detect is best-effort
-            material = {}
-        if any(entry.get("records") for name, entry in material.items() if name != "_errors"):
+        except Exception as exc:
+            declared = True
+            material = {"_errors": {"provenance": [
+                {"file": "local input", "error": type(exc).__name__}]}}
+        discovered = any(h.startswith(("local-discovered:", "resources.yaml(")) for h in hits)
+        if declared or discovered or any(entry.get("records") for name, entry in material.items()
+                                          if name != "_errors"):
             run = run_source_bound_material(material, query_plan, databases, retrieved_at)
             source_bound = True
-            discovered = any(h.startswith(("local-discovered:", "resources.yaml("))
-                             for h in hits)
             source_bound_origin = ("local /input material (network-free)" if discovered
                                    else "case-declared material (network-free)")
         else:
@@ -581,20 +585,47 @@ def main(argv: Optional[List[str]] = None) -> int:
             if env.source not in databases and env.status in ("ok", "partial") and env.records:
                 databases.append(env.source)
 
+    unavailable = case.get("unavailable")
+    if source_bound and isinstance(unavailable, dict):
+        for name, reason in unavailable.items():
+            # Case declarations are evidence, never pretend we made a request.
+            prior = next((e for e in envelopes if e.source == name and not e.ok), None)
+            if prior is None:
+                prior = sources.SourceEnvelope(source=name, ok=False, status="failed",
+                                               query="", request_url="local:case/unavailable")
+                envelopes.append(prior)
+            prior.request_url = "local:case/unavailable"
+            prior.error = f"Declared unavailable in case: {reason}"
+            code = re.search(r"\b[45]\d{2}\b", str(reason))
+            if code:
+                prior.http_status = int(code.group())
+
     cross_linked: List[Dict[str, Any]] = []
     if not args.offline and not source_bound and not args.no_crosslink:
         cross_linked = cross_link_dois(records, databases, args.mailto,
                                        cap=args.crosslink_cap, retrieved_at=retrieved_at)
         records = records + cross_linked
 
-    # Evidence log: one line per request, written before any interpretation.
+    source_audit = []
+    for env in envelopes:
+        if env.request_url == "local:case/unavailable":
+            origin = "case_declaration"
+        elif source_bound or args.offline:
+            origin = "local_import" if env.records else "local_missing"
+        else:
+            origin = "network" if env.attempts else "unattempted"
+        source_audit.append(dict(env.to_audit(), origin=origin))
+    search_attempts = sum(a["attempts"] for a in source_audit)
+    imports = sum(a["origin"] == "local_import" for a in source_audit)
+    declarations = sum(a["origin"] == "case_declaration" for a in source_audit)
+
     evidence_path = os.path.join(args.out, "evidence.jsonl")
     with open(evidence_path, "w", encoding="utf-8") as handle:
-        for envelope in envelopes:
+        for envelope, audit in zip(envelopes, source_audit):
             for raw in envelope.records:
                 handle.write(json.dumps({"type": "record", "record": raw},
                                         ensure_ascii=False) + "\n")
-            handle.write(json.dumps({"type": "request", "audit": envelope.to_audit()},
+            handle.write(json.dumps({"type": "request" if audit["origin"] == "network" else audit["origin"], "audit": audit},
                                     ensure_ascii=False) + "\n")
         for raw in cross_linked:
             handle.write(json.dumps({"type": "cross_link_record", "record": raw},
@@ -607,8 +638,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     merged.sort(key=lambda p: (-p["relevance"]["relevance_score"],
                                str(p.get("title") or "")))
 
+    primary_first = re.search(
+        r"\bprimary (?:research|studies|articles) (?:first|before reviews?|over reviews?)\b"
+        r"|(?:优先.{0,4}原始研究|原始研究优先|综述置后)", topic, re.I)
+    if primary_first:
+        for paper in merged:
+            review = bool(re.search(r"\breviews?\b|综述", paper.get("type") or "", re.I)
+                          or re.search(r"\breview (?:of|on)\b|\bsystematic review\b|综述",
+                                       paper.get("title") or "", re.I))
+            paper["relevance"]["review_deprioritized"] = review
+        merged.sort(key=lambda p: p["relevance"]["review_deprioritized"])
+
     coverage = linker.coverage_report(records, merged, databases)
-    source_audit = [envelope.to_audit() for envelope in envelopes]
     failed = [a for a in source_audit if a["status"] in ("failed", "skipped")]
     responded = {a["source"] for a in source_audit if a["status"] in ("ok", "partial")}
     missing_dbs = [db for db in databases if db not in responded]
@@ -618,12 +659,15 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if not merged:
         status = "empty_result"
-    elif failed or missing_dbs:
+    elif failed or missing_dbs or run.get("material_errors"):
         status = "partial"
     else:
         status = "success"
 
     uncertainties: List[Dict[str, Any]] = []
+    for problem in run.get("material_errors", []):
+        uncertainties.append({"kind": "material_unavailable", "source": problem["source"],
+                              "detail": problem["error"], "impact": "local input incomplete"})
     for audit in failed:
         uncertainties.append({
             "kind": "source_unavailable",
@@ -660,6 +704,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "status": status,
         "topic": topic,
         "source_bound": source_bound,
+        "search_network_attempts": search_attempts,
         "source_bound_origin": source_bound_origin or None,
         "databases_requested": databases,
         "databases_responded": sorted(responded),
@@ -692,8 +737,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         "records": merged_records,
         "queries": [{"source": e.source, "query": e.query, "request_url": e.request_url,
                      "status": e.status, "http_status": e.http_status,
-                     "returned": len(e.records)} for e in envelopes],
-        "query_log": [e.to_audit() for e in envelopes],
+                     "returned": len(e.records), "origin": a["origin"]} for e, a in zip(envelopes, source_audit)],
+        "query_log": source_audit,
         "source_status": source_audit,
         "sources": source_audit,
         "cross_linking": {
@@ -721,9 +766,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                       for p in merged_records if p.get("field_conflicts")],
         "review_queue": review_queue,
         "uncertainties": uncertainties,
-        "missing_material": [{"source": a["source"], "error": a.get("error")} for a in failed],
+        "missing_material": [{"source": a["source"], "error": a.get("error")} for a in failed] + run.get("material_errors", []),
         "gaps": [{"source": a["source"], "status": a["status"], "error": a.get("error")}
-                 for a in source_audit if a["status"] != "ok"],
+                 for a in source_audit if a["status"] != "ok"] + [
+                     {"record_id": p["record_id"], "status": "missing_metadata",
+                      "fields": missing}
+                     for p in merged_records
+                     for missing in [[f for f in ("doi", "journal", "abstract", "authors", "year")
+                                      if not p.get(f)]] if missing],
         "metrics": {
             "raw_records": raw_count,
             "merged_records": len(merged),
@@ -734,17 +784,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             "records_with_abstract": sum(1 for p in merged if p.get("abstract")),
         },
         "changes": [
-            f"Read actual case file {os.path.basename(args.input)} and task.md; topic resolved from case content.",
-            f"Translated one research intent into {len(query_plan)} query variant(s) per database "
+            f"Read actual case file {os.path.basename(args.input)}." + (" Read task.md." if task_text else ""),
+            f"Planned {len(query_plan)} query variant(s) per database "
             f"({len(databases)} databases), each with its own syntax.",
-            f"Executed {len(envelopes)} requests; {len(failed)} failed or skipped, recorded with HTTP status.",
+            f"Search network attempts (excluding DOI enrichment): {search_attempts}. Local imports: {imports}. Case declarations: {declarations}. Failed or skipped entries: {len(failed)}.",
             "Normalized every source record into one canonical schema before comparison.",
             f"Resolved {raw_count} raw records into {len(merged)} unique papers "
             f"({duplicate_reduction}% duplicate reduction).",
             "Recorded per-field winning source and every conflicting alternative.",
             f"Cross-linked {len(cross_linked)} DOI(s) from other databases in Crossref "
             f"to make identifier-based merging fire across relevance rankings.",
-            "Wrote evidence.jsonl with one audit line per request and per raw record.",
+            "Wrote evidence.jsonl with one audit line per source entry and per raw record.",
         ],
         "run": {
             "started_at": started_at,
@@ -784,12 +834,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         handle.write(f"# Multi-database search report — {case_id}\n\n")
         handle.write(f"- status: **{final['status']}**\n- topic: {topic}\n")
         handle.write(f"- databases requested: {', '.join(databases)}\n")
-        handle.write(f"- databases responded: {', '.join(sorted(responded)) or 'none'}\n")
+        handle.write(f"- sources with results: {', '.join(sorted(responded)) or 'none'}\n")
         handle.write(f"- raw records: {raw_count}; unique papers: {len(merged)} "
                      f"({duplicate_reduction}% duplicate reduction)\n\n")
-        handle.write("## Source status\n\n| source | status | http | returned | error |\n|-|-|-|-|-|\n")
+        handle.write(f"- Search network attempts (excluding DOI enrichment): {search_attempts}\n\n")
+        handle.write("## Source status\n\n| source | origin | status | http | returned | error |\n|-|-|-|-|-|-|\n")
         for audit in source_audit:
-            handle.write(f"| {audit['source']} | {audit['status']} | {audit['http_status']} | "
+            handle.write(f"| {audit['source']} | {audit['origin']} | {audit['status']} | {audit['http_status']} | "
                          f"{audit['returned']} | {(audit.get('error') or '')[:80]} |\n")
         handle.write("\n## Top records\n\n")
         for paper in merged_records[:15]:
@@ -827,7 +878,7 @@ def _offline_run(fixture_path: str, query_plan: List[str], databases: List[str],
         envelope = sources.SourceEnvelope(
             source=source, ok=True, status="ok", query=query_plan[0],
             request_url=f"offline:fixture/{source}", http_status=None,
-            attempts=1, hit_count=len(entry["records"]))
+            attempts=0, hit_count=len(entry["records"]))
         for raw in entry["records"]:
             envelope.records.append({**raw, "source": source})
         envelopes.append(envelope)
@@ -876,8 +927,8 @@ def _source_bound_material(material: Dict[str, Any], query_plan: List[str],
             sources_for_run.append(s)
     for source in sources_for_run:
         entry = material.get(source)
-        if not entry or not entry.get("records"):
-            detail = "no local raw responses for this source"
+        if not entry or not (entry.get("records") or entry.get("provenance")):
+            detail = "no usable local records for this source"
             if error_notes:
                 detail += "; ingest errors: " + "; ".join(
                     str(e.get("file")) + ":" + str(e.get("error")) for e in error_notes)
@@ -888,7 +939,7 @@ def _source_bound_material(material: Dict[str, Any], query_plan: List[str],
         envelope = sources.SourceEnvelope(
             source=source, ok=True, status="ok", query=query_plan[0],
             request_url=f"local:{origin}/{source}", http_status=None,
-            attempts=1, hit_count=len(entry["records"]),
+            attempts=0, hit_count=len(entry["records"]),
             notes=[f"imported {p.get('records')} records from {p.get('file')}"
                    for p in entry.get("provenance", []) if p.get("file")])
         for raw in entry["records"]:
@@ -896,7 +947,9 @@ def _source_bound_material(material: Dict[str, Any], query_plan: List[str],
         envelopes.append(envelope)
         for raw in envelope.records:
             records.append(linker.normalize_record(raw, query_plan[0], retrieved_at))
-    return {"envelopes": envelopes, "records": records}
+    return {"envelopes": envelopes, "records": records,
+            "material_errors": [{"source": e.get("file") or origin, "error": e.get("error")}
+                                for e in error_notes]}
 
 
 if __name__ == "__main__":

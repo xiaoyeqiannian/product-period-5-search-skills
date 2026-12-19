@@ -26,6 +26,23 @@ merged into non-duplicate, usable records; can every key field be traced back to
 its database and raw response; and are the databases and fields that were *not*
 covered stated explicitly instead of silently dropped.
 
+## Reconcile the final shortlist with the evidence
+
+Before writing the answer, compare each review item with the raw responses.
+Count a provisional merged work once and keep its review flag and all member
+references when the sources support a duplicate (for example an explicit
+copy statement corroborated by matching authors, year and variant spelling).
+Different local accession numbers or indexing dates alone do not establish
+different works. Explain the evidence and uncertainty in the shortlist.
+
+Keep unresolved alternatives separate when evidence is insufficient or
+contradictory, including incompatible DOIs or a separately identified
+correction. If changing a cluster, state the evidence, rebuild each record
+from its own sources, then reconcile field origins, conflicts, reference
+unions, counts and review entries. Check each source record is accounted
+for once, including excluded records. Give each rank a question-specific
+reason and distinguish unavailable material from a search with zero hits.
+
 ## When to use
 
 - The question needs more than one scholarly database (default: OpenAlex,
@@ -148,7 +165,7 @@ All under `/app/output`:
 | file | content |
 |---|---|
 | `result.json` | contract-complete result: `case_id`, `status`, `records`, `queries`, `source_status`, `coverage`, `deduplication`, `conflicts`, `uncertainties`, `changes`, `validation` |
-| `evidence.jsonl` | one audit line per raw record and per request, then one per cross-link |
+| `evidence.jsonl` | one audit line per raw record and per source entry, then one per cross-link |
 | `report.md` | human-readable summary, source table, top records, gaps |
 | `search-report.pdf` | real rendered preview (overview + coverage charts) |
 | `coverage-preview.png` | real rendered chart of raw records per database |
@@ -208,7 +225,11 @@ The entry point detects this and acts accordingly, in priority order:
    `database_responses` / `source_bound` (paths, embedded docs, or a
    `{source: {...}}` envelope), the run imports it automatically and is marked
    `summary.source_bound=true` with `cross_linking.enabled=false`.
-3. Otherwise it falls back to the live adapters in `scripts/sources.py`.
+   Known sources can mix local files and inline data in one map, e.g.
+   `{"responses":{"crossref":"batch.json","openalex":{"results":[]}}}`.
+   Empty responses, missing declared files and local parser failures stay
+   offline. Inspect `missing_material` when the result is `empty_result`.
+3. Without a local declaration or discovered records, the run uses live adapters.
 
 This keeps one entry point for both live and source-bound evaluation; the
 dedup/merge/provenance core (`scripts/linker.py`) is byte-identical in either
@@ -232,8 +253,7 @@ the outputs:
 
 1. `result.json` parses and `validation.valid` is `true` (or explicitly
    `available: false` because the case supplied no contract).
-2. every entry in `source_status` has a `request_url` and an `http_status` or an
-   `error`;
+2. check `source_status[].origin` before interpreting HTTP codes. Local entries have zero attempts. A case declaration may supply a status code. Network entries should have a URL and an HTTP status or error.
 3. every merged record has non-empty `source_record_refs` and `field_sources`;
 4. `metrics.raw_records - metrics.merged_records ==` the duplicate count, and
    `coverage.single_source_only.count <= metrics.merged_records`;

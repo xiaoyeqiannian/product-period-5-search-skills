@@ -61,6 +61,10 @@ def _join_pages(biblio: Dict[str, Any]) -> Optional[str]:
 
 def _epmc_type(item: Dict[str, Any]) -> Optional[str]:
     types = (item.get("pubTypeList") or {}).get("pubType") or []
+    if isinstance(types, str):
+        types = [types]
+    if not types and isinstance(item.get("pubType"), str):
+        types = [item.get("pubType")]
     if types:
         return str(types[0]).lower().replace(" ", "_")
     return item.get("source")
@@ -144,14 +148,26 @@ def records_from_openalex(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for work in payload.get("results", []) or []:
         authors = []
+        author_details = []
         for authorship in work.get("authorships", []) or []:
-            name = (authorship.get("author") or {}).get("display_name")
+            author = authorship.get("author") or {}
+            name = (author.get("display_name") if isinstance(author, dict) else None) \
+                or authorship.get("raw_author_name") \
+                or (author.get("name") if isinstance(author, dict) else None)
             if name:
-                authors.append(name)
+                clean = str(name).strip()
+                details = _author_identity_ids(author) if isinstance(author, dict) else {}
+                authors.append(clean)
+                author_details.append({"name": clean, "ids": details})
         loc = work.get("primary_location") or {}
         src = (loc.get("source") or {}) if isinstance(loc, dict) else {}
         ids = work.get("ids") or {}
-        biblio = loc.get("biblio") or {} if isinstance(loc, dict) else {}
+        biblio = (work.get("biblio") if isinstance(work.get("biblio"), dict) else None) \
+            or (loc.get("biblio") if isinstance(loc, dict) and isinstance(loc.get("biblio"), dict) else {})
+        oa = work.get("open_access")
+        is_oa = oa.get("is_oa") if isinstance(oa, dict) else None
+        if is_oa is None:
+            is_oa = work.get("is_oa")
         out.append({
             "source": "openalex",
             "source_id": work.get("id"),
@@ -160,7 +176,8 @@ def records_from_openalex(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
             "pmcid": ids.get("pmcid"),
             "title": work.get("title") or work.get("display_name"),
             "authors": authors,
-            "journal": src.get("display_name"),
+            "author_details": author_details,
+            "journal": src.get("display_name") or (work.get("host_venue") or {}).get("display_name"),
             "year": work.get("publication_year"),
             "date": work.get("publication_date"),
             "type": work.get("type"),
@@ -169,10 +186,37 @@ def records_from_openalex(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
             "pages": _join_pages(biblio),
             "abstract": _invert_abstract(work.get("abstract_inverted_index")),
             "cited_by": work.get("cited_by_count"),
+            "is_open_access": is_oa,
             "references": [str(w) for w in (work.get("referenced_works") or [])],
             "raw_ref": f"openalex:works/{str(work.get('id', '')).rsplit('/', 1)[-1]}",
         })
     return out
+
+
+def _crossref_date_parts(item: Dict[str, Any]) -> List[Any]:
+    for key in ("issued", "published-print", "published-online", "published", "created"):
+        block = item.get(key)
+        if isinstance(block, dict):
+            parts = (block.get("date-parts") or [[None]])[0]
+            if parts and parts[0]:
+                return parts
+    return [None]
+
+
+def _crossref_title(item: Dict[str, Any]) -> Optional[str]:
+    titles = item.get("title") or []
+    main = _scalar(titles[0]) if titles else None
+    subtitles = item.get("subtitle") or []
+    if isinstance(subtitles, str):
+        subtitles = [subtitles]
+    extras = [str(s).strip() for s in subtitles if _scalar(s) not in (None, "")]
+    if not main:
+        return extras[0] if extras else None
+    main_text = str(main).strip()
+    for extra in extras:
+        if extra and extra.lower() not in main_text.lower():
+            main_text = f"{main_text}: {extra}"
+    return main_text or None
 
 
 def records_from_crossref(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -180,29 +224,25 @@ def records_from_crossref(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     items: List[Dict[str, Any]] = message.get("items") or payload.get("items") or []
     out: List[Dict[str, Any]] = []
     for item in items:
-        authors = []
-        for author in item.get("author", []) or []:
-            name = " ".join(p for p in [author.get("given"), author.get("family")] if p)
-            if name:
-                authors.append(name.strip())
-        issued = item.get("issued", {}).get("date-parts", [[None]])[0]
-        year = issued[0] if issued else None
-        titles = item.get("title") or []
+        authors, author_details = _author_names_and_details(item.get("author"))
+        parts = _crossref_date_parts(item)
+        year = parts[0] if parts else None
         out.append({
             "source": "crossref",
             "source_id": item.get("DOI"),
             "doi": item.get("DOI"),
             "pmid": None,
             "pmcid": None,
-            "title": titles[0] if titles else None,
+            "title": _crossref_title(item),
             "authors": authors,
+            "author_details": author_details,
             "journal": (item.get("container-title") or [None])[0],
             "year": year,
-            "date": "-".join(str(p).zfill(2) for p in issued) if issued and issued[0] else None,
+            "date": "-".join(str(p).zfill(2) for p in parts) if parts and parts[0] else None,
             "type": item.get("type"),
             "volume": item.get("volume"),
             "issue": item.get("issue"),
-            "pages": item.get("page"),
+            "pages": item.get("page") or item.get("article-number"),
             "abstract": _strip_jats(item.get("abstract")),
             "cited_by": item.get("is-referenced-by-count"),
             "references": _crossref_references(item),
@@ -216,28 +256,53 @@ def records_from_europepmc(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for item in items:
         journal_info = item.get("journalInfo") or {}
-        journal = (journal_info.get("journal") or {}).get("title") \
-            or (journal_info.get("journal") or {}).get("medlineAbbreviation")
+        jinfo_journal = journal_info.get("journal") or {}
+        top_journal = item.get("journal") if isinstance(item.get("journal"), dict) else {}
+        journal = (jinfo_journal.get("title") if isinstance(jinfo_journal, dict) else None) \
+            or (jinfo_journal.get("medlineAbbreviation") if isinstance(jinfo_journal, dict) else None) \
+            or _scalar(item.get("journalTitle")) \
+            or _scalar(top_journal.get("title")) \
+            or _scalar(top_journal.get("medlineAbbreviation")) \
+            or _scalar(item.get("journal"))
         authors = []
-        for author in (item.get("authorList") or {}).get("author", []) or []:
+        raw_authors = (item.get("authorList") or {}).get("author", []) or []
+        if isinstance(raw_authors, dict):
+            raw_authors = [raw_authors]
+        for author in raw_authors:
+            if not isinstance(author, dict):
+                continue
             name = author.get("fullName") or " ".join(
                 p for p in [author.get("firstName"), author.get("lastName")] if p)
             if name:
                 authors.append(name.strip())
+        if not authors and item.get("authorString"):
+            authors = [name.rstrip(".").strip() for name in
+                       _split_author_string(str(item.get("authorString")))
+                       if name.rstrip(".").strip()]
+        pmid = item.get("pmid")
+        if pmid in (None, "") and item.get("source") == "MED":
+            id_text = str(item.get("id") or "").strip()
+            if id_text.isdigit():
+                pmid = id_text
+        year = item.get("pubYear")
+        if year in (None, ""):
+            date_text = item.get("firstPublicationDate") or item.get("electronicPublicationDate")
+            match = re.search(r"(1[6-9]\d{2}|20\d{2}|21\d{2})", str(date_text or ""))
+            year = match.group(1) if match else None
         out.append({
             "source": "europepmc",
             "source_id": item.get("id"),
             "doi": item.get("doi"),
-            "pmid": item.get("pmid"),
+            "pmid": pmid,
             "pmcid": item.get("pmcid"),
             "title": item.get("title"),
             "authors": authors,
             "journal": journal,
-            "year": item.get("pubYear"),
+            "year": year,
             "date": item.get("firstPublicationDate"),
             "type": _epmc_type(item),
-            "volume": journal_info.get("volume"),
-            "issue": journal_info.get("issue"),
+            "volume": journal_info.get("volume") if isinstance(journal_info, dict) else None,
+            "issue": journal_info.get("issue") if isinstance(journal_info, dict) else None,
             "pages": item.get("pageInfo"),
             "abstract": item.get("abstractText"),
             "cited_by": item.get("citedByCount"),
@@ -249,6 +314,10 @@ def records_from_europepmc(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
             "references": _epmc_references(item),
             "raw_ref": f"europepmc:{item.get('source')}/{item.get('id')}",
         })
+        if out and out[-1]["volume"] in (None, ""):
+            out[-1]["volume"] = item.get("volume")
+        if out and out[-1]["issue"] in (None, ""):
+            out[-1]["issue"] = item.get("issue")
     return out
 
 
@@ -327,12 +396,20 @@ def _pick(doc: Dict[str, Any], keys: Tuple[str, ...]) -> Any:
     return None
 
 
+def _present(doc: Dict[str, Any], keys: Tuple[str, ...]) -> Any:
+    """Like _pick but preserves explicit falsy values (0, False)."""
+    for key in keys:
+        if key in doc and doc[key] is not None and doc[key] != "":
+            return doc[key]
+    return None
+
+
 def _author_from_dict(author: Dict[str, Any]) -> Optional[str]:
     """One author entry -> a single name string (never concatenates silently)."""
     if not isinstance(author, dict):
         return None
     for key in ("name", "full_name", "fullName", "display_name", "creator",
-                "indexedName", "affiliation_name"):
+                "indexedName"):
         value = _scalar(author.get(key))
         if value not in (None, ""):
             return str(value).strip()
@@ -345,13 +422,21 @@ def _author_from_dict(author: Dict[str, Any]) -> Optional[str]:
                      or author.get("family") or author.get("surname")
                      or author.get("last") or author.get("lastName")
                      or author.get("last_name") or author.get("second_name"))
+    suffix = _scalar(author.get("suffix") or author.get("name_suffix")
+                     or author.get("suffix_name"))
     if given and family:
-        return f"{given} {family}".strip()
-    if family:
-        return str(family).strip()
-    if given:
-        return str(given).strip()
-    return None
+        base = f"{given} {family}".strip()
+    elif family:
+        base = str(family).strip()
+    elif given:
+        base = str(given).strip()
+    else:
+        return None
+    if suffix:
+        suffix_text = str(suffix).strip()
+        if suffix_text and suffix_text.lower() not in base.lower().split():
+            base = f"{base} {suffix_text}"
+    return base
 
 
 _ORCID_RE = re.compile(r"\b(\d{4}-\d{4}-\d{4}-\d{3}[\dXx])\b")
@@ -719,14 +804,14 @@ def records_from_generic(doc: Any, source: str) -> List[Dict[str, Any]]:
         "issue": issue,
         "pages": _pages_value(data),
         "abstract": _scalar(_pick(data, _GENERIC_KEYS["abstract"])),
-        "cited_by": _scalar(data.get("cited_by") or data.get("citedByCount")
-                            or data.get("citationCount") or data.get("is-referenced-by-count")),
+        "cited_by": _scalar(_present(data, ("cited_by", "citedByCount", "citationCount",
+                                            "is-referenced-by-count"))),
         "references": _reference_strings(data.get("references") or data.get("reference")
                                          or data.get("citations") or data.get("cited_references")
                                          or data.get("reference_list") or data.get("references_list")),
         "mesh": data.get("mesh") or [],
-        "is_open_access": _scalar(data.get("is_open_access") or data.get("isOpenAccess")
-                                  or data.get("is_oa") or data.get("openAccess")),
+        "is_open_access": _scalar(_present(data, ("is_open_access", "isOpenAccess",
+                                                  "is_oa", "openAccess"))),
         "in_pubmed": data.get("in_pubmed"),
         "raw_ref": data.get("raw_ref") or f"{source}:{_scalar(source_id) or ids['doi'] or title}",
     }
@@ -793,7 +878,7 @@ def _value_looks_like_container(value: Any) -> bool:
     return False
 
 
-def _envelope_sources(doc: Dict[str, Any]) -> List[str]:
+def _envelope_sources(doc: Dict[str, Any], allow_paths=False) -> List[str]:
     """Detect a {source_name: response} envelope without mistaking a record for one.
 
     A map is an envelope only when it has no direct title/DOI/abstract keys AND
@@ -811,7 +896,10 @@ def _envelope_sources(doc: Dict[str, Any]) -> List[str]:
         return []
     out: List[str] = []
     for key, value in doc.items():
-        if key in _KNOWN and isinstance(value, (dict, list)):
+        if key in _KNOWN and allow_paths and isinstance(value, str) and "://" not in value and (
+                value.lower().endswith((".json", ".jsonl", ".ndjson"))):
+            out.append(key)
+        elif key in _KNOWN and isinstance(value, (dict, list)):
             out.append(key)
         elif isinstance(value, (dict, list)) and _value_looks_like_container(value):
             out.append(key)
@@ -883,8 +971,8 @@ def _load_json(path: str) -> Any:
 
 
 def _merge_into(bucket: Dict[str, Dict[str, Any]], source: str, records: List[Dict[str, Any]],
-                origin: str) -> int:
-    if not records:
+                origin: str, *, allow_empty=False) -> int:
+    if not records and not allow_empty:
         return 0
     entry = bucket.setdefault(source, {"records": [], "provenance": []})
     entry["records"].extend(records)
@@ -893,30 +981,26 @@ def _merge_into(bucket: Dict[str, Dict[str, Any]], source: str, records: List[Di
 
 
 def ingest_path(path: str, source_hint: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
-    """Ingest a JSON file or a directory of JSON files into {source: {records, provenance}}."""
+    """Read declared files with the same line handling as local discovery."""
     bucket: Dict[str, Dict[str, Any]] = {}
     if os.path.isdir(path):
-        names = sorted(n for n in os.listdir(path)
-                       if n.lower().endswith(".json") and not n.startswith("."))
-        for name in names:
-            sub_hint = source_hint or _source_from_filename(name)
-            try:
-                doc = _load_json(os.path.join(path, name))
-            except Exception as exc:  # noqa: BLE001 - reported, not guessed
-                bucket.setdefault("_errors", {"records": [], "provenance": []}) \
-                      ["provenance"].append({"file": name, "error": str(exc)})
-                continue
-            _ingest_doc(bucket, doc, sub_hint, name)
+        for name in sorted(os.listdir(path)):
+            if not name.startswith(".") and name.lower().endswith((".json", ".jsonl", ".ndjson")):
+                _ingest_local_file(os.path.join(path, name), name, bucket, source_hint)
     elif os.path.isfile(path):
-        try:
-            doc = _load_json(path)
-        except Exception as exc:  # noqa: BLE001
-            bucket.setdefault("_errors", {"records": [], "provenance": []}) \
-                  ["provenance"].append({"file": path, "error": str(exc)})
-            return bucket
-        _ingest_doc(bucket, doc, source_hint or _source_from_filename(os.path.basename(path)),
-                    os.path.basename(path))
+        _ingest_local_file(path, os.path.basename(path), bucket, source_hint)
     return bucket
+
+
+def _empty_response(doc):
+    if isinstance(doc, list):
+        return not doc
+    if not isinstance(doc, dict) or doc.get("error") or doc.get("errors"):
+        return False
+    for key, items in (("message", "items"), ("resultList", "result")):
+        if isinstance(doc.get(key), dict) and doc[key].get(items) == []:
+            return True
+    return any(doc.get(k) == [] for k in ("results", "items", "result", "records"))
 
 
 def _ingest_doc(bucket: Dict[str, Dict[str, Any]], doc: Any, source_hint: Optional[str],
@@ -929,6 +1013,9 @@ def _ingest_doc(bucket: Dict[str, Dict[str, Any]], doc: Any, source_hint: Option
                 canonical_source = {"europe_pmc": "europepmc", "epmc": "europepmc",
                                     "pubmed_esummary": "pubmed"}.get(key, key)
                 sub = doc[key]
+                if _empty_response(sub):
+                    _merge_into(bucket, canonical_source, [], origin, allow_empty=True)
+                    continue
                 # Each envelope value may carry {"records":[...]} (canonical) or a raw shape.
                 if isinstance(sub, dict):
                     if "records" in sub and isinstance(sub["records"], list):
@@ -941,8 +1028,8 @@ def _ingest_doc(bucket: Dict[str, Dict[str, Any]], doc: Any, source_hint: Option
                     _merge_into(bucket, canonical_source, recs, origin)
             return
     source, records = classify(doc, source_hint)
-    if source and records:
-        _merge_into(bucket, source, records, origin)
+    if source and (records or (_empty_response(doc) and (source_hint or source != "publisher"))):
+        _merge_into(bucket, source, records, origin, allow_empty=True)
 
 
 _DISCOVERY_CASE_KEYS = ("materials", "resources", "files", "inputs", "documents",
@@ -985,11 +1072,15 @@ def _yaml_scalar_pairs(text: str) -> List[Tuple[str, str]]:
     only a list/map opener (`:` with nothing after) are skipped.
     """
     pairs: List[Tuple[str, str]] = []
+    response_indent = None
     for raw_line in text.splitlines():
         line = raw_line.split("#", 1)[0].rstrip()
         stripped = line.strip()
         if not stripped or stripped in ("---", "..."):
             continue
+        indent = len(line) - len(line.lstrip())
+        if response_indent is not None and indent <= response_indent and not stripped.startswith("- "):
+            response_indent = None
         if stripped.startswith("- "):
             stripped = stripped[2:].strip()
         elif stripped == "-":
@@ -998,11 +1089,16 @@ def _yaml_scalar_pairs(text: str) -> List[Tuple[str, str]]:
             key, _, value = stripped.partition(":")
             key = key.strip().strip("'\"")
             value = value.strip().strip("'\"")
+            if key in MATERIAL_KEYS and not value:
+                response_indent = indent
             if value:
-                pairs.append((key, value))
+                pairs.append(("response_path" if response_indent is not None and key in _PATH_FIELDS else key, value))
         else:
-            pairs.append(("", stripped.strip("'\"")))
+            pairs.append(("response_path" if response_indent is not None else "", stripped.strip("'\"")))
     return pairs
+
+
+_PATH_FIELDS = {"path", "file", "filename", "file_path", "filepath", "location", "local_path", "src"}
 
 
 def _resource_candidates(yaml_path: str) -> List[Tuple[str, str]]:
@@ -1018,15 +1114,17 @@ def _resource_candidates(yaml_path: str) -> List[Tuple[str, str]]:
         path_keys = {"path", "file", "filename", "file_path", "filepath", "location",
                      "local_path", "uri", "url", "href", "source", "src", "name", ""}
 
-        def walk(node: Any, key_hint: str = "") -> None:
+        def walk(node: Any, key_hint: str = "", response=False) -> None:
             if isinstance(node, dict):
                 for key, value in node.items():
-                    walk(value, str(key))
+                    walk(value, str(key), response or key in MATERIAL_KEYS)
             elif isinstance(node, list):
                 for item in node:
-                    walk(item, key_hint)
+                    walk(item, key_hint, response)
             elif isinstance(node, (str, int, float)):
-                if key_hint.lower() in path_keys or "/" in str(node) or str(node).endswith(".json"):
+                if response and key_hint in _PATH_FIELDS | set(MATERIAL_KEYS):
+                    pairs.append(("response_path", str(node)))
+                elif key_hint.lower() in path_keys or "/" in str(node) or str(node).endswith(".json"):
                     pairs.append((key_hint, str(node)))
 
         walk(loaded)
@@ -1089,12 +1187,13 @@ def _collect_json_files(target: str, input_dir: str, seen: set, depth: int = 0) 
 
 
 def _ingest_local_file(path: str, label: str, bucket: Dict[str, Dict[str, Any]],
-                       seen: set) -> int:
+                       source_hint: Optional[str] = None) -> int:
     before = sum(len(entry.get("records") or [])
                  for name, entry in bucket.items() if name != "_errors")
     if path.lower().endswith((".jsonl", ".ndjson")):
         try:
-            lines = open(path, "r", encoding="utf-8").read().splitlines()
+            with open(path, "rb") as stream:
+                lines = stream.readlines()
         except OSError as exc:
             bucket.setdefault("_errors", {"records": [], "provenance": []})["provenance"] \
                   .append({"file": label, "error": str(exc)})
@@ -1109,7 +1208,7 @@ def _ingest_local_file(path: str, label: str, bucket: Dict[str, Dict[str, Any]],
                 bucket.setdefault("_errors", {"records": [], "provenance": []})["provenance"] \
                       .append({"file": f"{label}:{number}", "error": str(exc)})
                 continue
-            _ingest_doc(bucket, doc, _source_from_filename(os.path.basename(path)),
+            _ingest_doc(bucket, doc, source_hint or _source_from_filename(os.path.basename(path)),
                         f"{label}:{number}")
     else:
         try:
@@ -1118,7 +1217,7 @@ def _ingest_local_file(path: str, label: str, bucket: Dict[str, Dict[str, Any]],
             bucket.setdefault("_errors", {"records": [], "provenance": []})["provenance"] \
                   .append({"file": label, "error": str(exc)})
             return 0
-        _ingest_doc(bucket, doc, _source_from_filename(os.path.basename(path)), label)
+        _ingest_doc(bucket, doc, source_hint or _source_from_filename(os.path.basename(path)), label)
     after = sum(len(entry.get("records") or [])
                 for name, entry in bucket.items() if name != "_errors")
     return after - before
@@ -1159,7 +1258,7 @@ def discover_local_material(case: Dict[str, Any], input_dir: Optional[str] = Non
             target = _resolve_local_candidate(value, bases)
             if target:
                 for path, rel in _collect_json_files(target, input_dir or os.getcwd(), seen):
-                    if _ingest_local_file(path, rel, bucket, seen) > 0:
+                    if _ingest_local_file(path, rel, bucket) > 0:
                         hits.append(f"local-discovered: {label} -> {rel}")
         elif isinstance(value, list):
             for item in value:
@@ -1182,22 +1281,41 @@ def discover_local_material(case: Dict[str, Any], input_dir: Optional[str] = Non
             if key and key.lower() not in {
                 "path", "file", "filename", "file_path", "filepath", "location",
                 "local_path", "uri", "url", "href", "source", "src", "name", "dir",
-                "directory", ""}:
+                "directory", "response_path", ""}:
                 continue
+            bound = (key == "response_path" and value.lower().endswith((".json", ".jsonl", ".ndjson"))
+                     and ("://" not in value or value.startswith("file://")))
             target = _resolve_local_candidate(value, yaml_bases)
+            if bound:
+                hits.append(f"resources.yaml(response): {value}")
+                if not target:
+                    bucket.setdefault("_errors", {"records": [], "provenance": []})["provenance"].append(
+                        {"file": value, "error": "declared local file missing"})
             if not target:
                 continue
             for path, rel in _collect_json_files(target, input_dir or os.getcwd(), seen):
-                if _ingest_local_file(path, rel, bucket, seen) > 0:
+                if _ingest_local_file(path, rel, bucket) > 0:
                     hits.append(f"resources.yaml({os.path.basename(yaml_path)}): "
                                 f"{rel}")
 
+    # A manifest response defines the search scope even if empty or unreadable.
+    if any(hit.startswith("resources.yaml(response):") for hit in hits):
+        return bucket, hits
     # 3. Last-resort directory scan of the input tree.
     if input_dir and os.path.isdir(input_dir):
         for path, rel in _collect_json_files(input_dir, input_dir, seen):
-            if _ingest_local_file(path, rel, bucket, seen) > 0:
+            if _ingest_local_file(path, rel, bucket) > 0:
                 hits.append(f"local-discovered: input-scan -> {rel}")
     return bucket, hits
+
+
+MATERIAL_KEYS = ("source_responses", "responses", "local_sources",
+                 "provided_responses", "database_responses", "source_bound")
+
+
+def declares_material(case):
+    return any(isinstance(case.get(key), (dict, list, str)) or case.get(key) is True
+               for key in MATERIAL_KEYS + _IMPORT_STATE_KEYS)
 
 
 def ingest_case(case: Dict[str, Any], input_dir: Optional[str] = None) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
@@ -1208,34 +1326,32 @@ def ingest_case(case: Dict[str, Any], input_dir: Optional[str] = None) -> Tuple[
       source_responses, responses, local_sources, provided_responses,
       database_responses, source_bound
 
-    When none of those keys yields records, falls back to network-free local
+    Without a concrete response declaration, fall back to network-free local
     discovery (`discover_local_material`): generic material keys, the
     environment/resources.yaml manifest, and a JSON/JSONL scan of the input
     directory.
     """
-    material_keys = ("source_responses", "responses", "local_sources",
-                     "provided_responses", "database_responses", "source_bound")
     hits: List[str] = []
     bucket: Dict[str, Dict[str, Any]] = {}
-    for key in material_keys:
+    for key in MATERIAL_KEYS:
         value = case.get(key)
         if value is None:
             continue
         _ingest_case_value(bucket, value, input_dir, hits, key)
-    has_records = any(entry.get("records") for name, entry in bucket.items()
-                      if name != "_errors")
-    if not has_records:
+    # Empty responses and missing paths must not be filled from unrelated files.
+    # A boolean source_bound flag alone still needs discovery.
+    if not bucket and not hits:
         discovered, discovery_hits = discover_local_material(case, input_dir)
-        if any(entry.get("records") for name, entry in discovered.items()
-               if name != "_errors"):
+        if discovery_hits:
             _merge_into_bucket(bucket, discovered)
             hits.extend(discovery_hits)
     new_count = _bucket_record_count(bucket)
     state_bucket, state_hits = ingest_import_state(case, input_dir)
     existing_count = _bucket_record_count(state_bucket)
-    if existing_count:
+    if existing_count or "_errors" in state_bucket:
         _merge_into_bucket(bucket, state_bucket)
         hits.extend(state_hits)
+    if existing_count:
         bucket["_import_state"] = {
             "hits": state_hits,
             "existing_records": existing_count,
@@ -1310,7 +1426,24 @@ def _ingest_one_state_record(bucket: Dict[str, Dict[str, Any]], rec: Dict[str, A
                              hint: Optional[str], label: str) -> None:
     src = _normalize_state_source(rec.get("source") or rec.get("database") or hint) \
         or "publisher"
-    raws = records_from_generic([rec], src)
+    # A previous result represents multiple source records. Keep the
+    # evidence attached to one state item without inventing extra hits.
+    origins = rec.get("sources")
+    refs = rec.get("source_record_refs")
+    if (isinstance(origins, list) and origins and isinstance(refs, list) and refs
+            and all(isinstance(x, str) and x for x in origins + refs)
+            and isinstance(rec.get("field_sources"), dict)):
+        src = rec["field_sources"].get("title")
+        if src not in origins:
+            src = origins[0]
+        item = dict(rec, source=src, raw_ref=refs[0], _prior=rec)
+        _merge_into(bucket, src, [item], label)
+        return
+    # In a state row source identifies the database, not the venue.
+    metadata = dict(rec)
+    if isinstance(metadata.get("source"), str):
+        metadata.pop("source")
+    raws = records_from_generic([metadata], src)
     if raws:
         _merge_into(bucket, src, raws, label)
         return
@@ -1342,6 +1475,9 @@ def _ingest_state_payload(bucket: Dict[str, Dict[str, Any]], value: Any,
                 pass
             hits.append(f"{label} -> {rel}")
             _merge_into_bucket(bucket, ingest_path(target))
+        elif value.strip():
+            bucket.setdefault("_errors", {"records": [], "provenance": []})["provenance"].append(
+                {"file": value, "error": f"{label}: declared state file missing"})
         return
     if isinstance(value, list):
         for entry in value:
@@ -1418,27 +1554,37 @@ def ingest_import_state(case: Dict[str, Any], input_dir: Optional[str] = None
 
 
 def _ingest_case_value(bucket: Dict[str, Dict[str, Any]], value: Any, input_dir: Optional[str],
-                       hits: List[str], label: str) -> None:
+                       hits: List[str], label: str, source_hint=None) -> None:
     if isinstance(value, str):
         target = value
         if input_dir and not os.path.isabs(target):
             target = os.path.join(input_dir, target)
         if os.path.exists(target):
             hits.append(f"{label} -> {target}")
-            _merge_into_bucket(bucket, ingest_path(target))
+            _merge_into_bucket(bucket, ingest_path(target, source_hint))
+        elif target:
+            bucket.setdefault("_errors", {"records": [], "provenance": []})["provenance"].append(
+                {"file": value, "error": "declared local file missing"})
     elif isinstance(value, list):
-        # Either a list of paths or a list of raw response docs.
-        paths = [v for v in value if isinstance(v, str) and os.path.exists(
-            os.path.join(input_dir, v) if (input_dir and not os.path.isabs(v)) else v)]
-        if paths:
-            for pth in paths:
-                target = pth if os.path.isabs(pth) else os.path.join(input_dir, pth)
-                hits.append(f"{label} -> {target}")
-                _merge_into_bucket(bucket, ingest_path(target))
+        if any(isinstance(item, str) or (isinstance(item, dict) and _envelope_sources(item))
+               for item in value):
+            for index, item in enumerate(value):
+                _ingest_case_value(bucket, item, input_dir, hits, f"{label}[{index}]")
         else:
             _ingest_doc(bucket, value, None, label)
             hits.append(f"{label} (embedded list)")
     elif isinstance(value, dict):
+        # Resolve file-valued source entries before classifying inline siblings.
+        paths = {k: value[k] for k in _envelope_sources(value, allow_paths=True)
+                 if isinstance(value[k], str)}
+        if paths:
+            for key, path in paths.items():
+                source = {"epmc": "europepmc", "europe_pmc": "europepmc",
+                          "pubmed_esummary": "pubmed"}.get(key, key)
+                _ingest_case_value(bucket, path, input_dir, hits, f"{label}.{key}", source)
+            value = {k: v for k, v in value.items() if k not in paths}
+            if not value:
+                return
         # Embedded raw responses, either {source: {...}} or a single source doc.
         _ingest_doc(bucket, value, None, label)
         hits.append(f"{label} (embedded dict)")

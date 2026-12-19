@@ -20,6 +20,8 @@ is counted as a coverage gap, never filled with a guess.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
@@ -41,11 +43,20 @@ def norm_doi(value: Optional[str]) -> Optional[str]:
     return doi.lower().rstrip(".,;") or None
 
 
-def norm_pmid(value: Optional[str]) -> Optional[str]:
-    if value is None:
-        return None
-    match = re.search(r"\d+", str(value))
-    return match.group(0) if match else None
+def norm_pmid(value: Optional[str], *, pmc: bool = False) -> Optional[str]:
+    """Return the numeric key only for a complete ID in the expected namespace."""
+    text = str(value).strip()
+    if pmc:
+        label = r"(?:PMCID\s*:\s*)?(?:PMC)?"
+        path = r"(?:pmc\.ncbi\.nlm\.nih\.gov/articles|www\.ncbi\.nlm\.nih\.gov/pmc/articles)/PMC"
+    else:
+        label = r"(?:PMID\s*:\s*)?"
+        path = r"(?:pubmed\.ncbi\.nlm\.nih\.gov|www\.ncbi\.nlm\.nih\.gov/pubmed)/"
+    flags = re.IGNORECASE | re.ASCII
+    match = re.fullmatch(label + r"([1-9][0-9]*)", text, flags)
+    if not match:
+        match = re.fullmatch(r"https?://" + path + r"([1-9][0-9]*)/?(?:[?#]\S*)?", text, flags)
+    return match.group(1) if match else None
 
 
 def norm_openalex_id(value: Optional[str]) -> Optional[str]:
@@ -144,7 +155,7 @@ def normalize_record(raw: Dict[str, Any], query: str, retrieved_at: str) -> Dict
         "year": norm_year(raw.get("year")),
         "doi": norm_doi(raw.get("doi")),
         "pmid": norm_pmid(raw.get("pmid")),
-        "pmcid": norm_pmid(raw.get("pmcid")),
+        "pmcid": norm_pmid(raw.get("pmcid"), pmc=True),
         "openalex_id": norm_openalex_id(raw.get("source_id")) if source == "openalex" else None,
         "type": _clean_text(raw.get("type")),
         "volume": _clean_text(raw.get("volume")),
@@ -157,6 +168,9 @@ def normalize_record(raw: Dict[str, Any], query: str, retrieved_at: str) -> Dict
         "is_open_access": raw.get("is_open_access"),
         "in_pubmed": raw.get("in_pubmed"),
     }
+    if record["ingest_origin"] == "import_state" and raw.get("_prior"):
+        record["_prior"] = raw["_prior"]
+        record["openalex_id"] = raw.get("openalex_id")
     return record
 
 
@@ -248,19 +262,48 @@ def resolve(records: List[Dict[str, Any]]) -> Tuple[List[Cluster], List[Edge], L
     edges: List[Edge] = []
     index_by_key: Dict[Tuple[str, str], int] = {}
 
-    # Pass 1: exact identifier keys, highest precedence first.
+    review_queue: List[Dict[str, Any]] = []
+
+    def apply_edges(proposals: List[Edge]) -> None:
+        # Inspect the whole proposed component before committing any edge.
+        # Otherwise the first DOI to reach an unlabelled bridge wins arbitrarily.
+        trial = UnionFind(len(records))
+        trial.parent = uf.parent.copy()
+        trial.rank = uf.rank.copy()
+        for edge in proposals:
+            trial.union(edge.left, edge.right)
+        groups = {}
+        for i in range(len(records)):
+            groups.setdefault(trial.find(i), []).append(i)
+        ambiguous = set()
+        for root, members in groups.items():
+            dois = {records[i]["doi"] for i in members if records[i].get("doi")}
+            if len(dois) > 1:
+                ambiguous.add(root)
+                review_queue.append({
+                    "cluster_members": [records[i]["raw_ref"] for i in members],
+                    "reason": "withheld links across conflicting DOIs: " + ", ".join(sorted(dois)),
+                    "titles": [records[i].get("title") for i in members],
+                    "years": [records[i].get("year") for i in members],
+                    "action": "verify identifiers before linking these records",
+                })
+        for edge in proposals:
+            if trial.find(edge.left) in ambiguous or uf.find(edge.left) == uf.find(edge.right):
+                continue
+            uf.union(edge.left, edge.right)
+            edges.append(edge)
+
+    # Preserve higher-priority links even if weaker evidence is inconsistent.
+    by_kind = {kind: [] for kind in ("doi", "pmid", "pmcid", "openalex")}
     for idx, record in enumerate(records):
         for kind, value in _strong_keys(record):
-            bucket = (kind, value)
-            if bucket in index_by_key:
-                other = index_by_key[bucket]
-                if uf.find(other) != uf.find(idx):
-                    uf.union(other, idx)
-                    edges.append(Edge(left=other, right=idx, kind=f"exact_{kind}",
-                                      key=value, confidence="high",
-                                      detail=f"shared {kind.upper()}"))
-            else:
-                index_by_key[bucket] = idx
+            other = index_by_key.setdefault((kind, value), idx)
+            if other != idx:
+                by_kind[kind].append(Edge(other, idx, f"exact_{kind}", value,
+                                          "high", f"shared {kind.upper()}"))
+    for proposals in by_kind.values():
+        if proposals:
+            apply_edges(proposals)
 
     # Pass 2: title+year fuzzy, only for records without a *conflicting* identifier.
     # Blocking uses an inverted index over significant tokens, not a title prefix:
@@ -282,8 +325,7 @@ def resolve(records: List[Dict[str, Any]]) -> Tuple[List[Cluster], List[Edge], L
                 a, b = bucket[i_pos], bucket[j_pos]
                 candidate_pairs.add((a, b) if a < b else (b, a))
 
-    review_queue: List[Dict[str, Any]] = []
-    compared = 0
+    fuzzy = []
     for i, j in sorted(candidate_pairs):
         if uf.find(i) == uf.find(j):
             continue
@@ -294,12 +336,13 @@ def resolve(records: List[Dict[str, Any]]) -> Tuple[List[Cluster], List[Edge], L
         year_ok = (a.get("year") is None or b.get("year") is None
                    or abs((a.get("year") or 0) - (b.get("year") or 0)) <= FUZZY_YEAR_TOLERANCE)
         if sim >= FUZZY_TITLE_THRESHOLD and year_ok:
-            compared += 1
-            uf.union(i, j)
-            edges.append(Edge(left=i, right=j, kind="fuzzy_title_year",
+            fuzzy.append(Edge(left=i, right=j, kind="fuzzy_title_year",
                               key=f"{norm_title(a.get('title'))[:60]}",
                               confidence="medium",
                               detail=f"title similarity {sim:.3f}, year {a.get('year')}/{b.get('year')}"))
+
+    if fuzzy:
+        apply_edges(fuzzy)
 
     groups: Dict[int, Cluster] = {}
     for idx in range(len(records)):
@@ -393,8 +436,22 @@ def merge_cluster(cluster: Cluster, records: List[Dict[str, Any]]) -> Dict[str, 
     conflicts: List[Dict[str, Any]] = []
 
     for field_name in CANONICAL_FIELDS:
-        values = [(rec.get("source"), rec.get(field_name)) for rec in members
-                  if _is_present(rec.get(field_name))]
+        values = []
+        for rec in members:
+            prior = rec.get("_prior", {})
+            source = prior.get("field_sources", {}).get(field_name)
+            if source not in prior.get("sources", []):
+                source = rec["source"]
+            if _is_present(rec.get(field_name)):
+                values.append((source, rec[field_name]))
+            for conflict in prior.get("field_conflicts") or []:
+                if not isinstance(conflict, dict) or conflict.get("field") != field_name:
+                    continue
+                for alt in conflict.get("alternatives") or []:
+                    if isinstance(alt, dict) and alt.get("source") in prior["sources"] and _is_present(alt.get("value")):
+                        pair = (alt["source"], alt["value"])
+                        if pair not in values:
+                            values.append(pair)
         if not values:
             merged[field_name] = [] if field_name in ("authors", "mesh", "references") else None
             continue
@@ -411,15 +468,38 @@ def merge_cluster(cluster: Cluster, records: List[Dict[str, Any]]) -> Dict[str, 
                                  for src, val in values[1:] if str(val) != str(winner_value)],
             })
 
-    merged["sources"] = sorted({rec.get("source") for rec in members})
-    merged["source_record_refs"] = [rec.get("raw_ref") for rec in members]
-    merged["source_queries"] = sorted({rec.get("query") for rec in members if rec.get("query")})
-    merged["duplicate_count"] = len(members)
+    merged["source_queries"] = sorted({q for m in members for q in
+        ([m.get("query")] + (m.get("_prior", {}).get("source_queries") or []))
+        if isinstance(q, str) and q})
+    merged["sources"] = sorted({s for m in members
+                                for s in m.get("_prior", {}).get("sources", [m["source"]])})
+    # A database can update the same pointer. Count each distinct normalized
+    # snapshot once, excluding run-dependent fields from its fingerprint.
+    snapshots = {}
+    for m in members:
+        prior = m.get("_prior")
+        if prior:
+            saved = prior.get("source_snapshots")
+            for ref in prior["source_record_refs"]:
+                versions = saved.get(ref) if isinstance(saved, dict) else None
+                if not isinstance(versions, list) or not versions or not all(
+                        isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}|legacy", v)
+                        for v in versions):
+                    versions = ["legacy"]
+                snapshots.setdefault(ref, set()).update(versions)
+        else:
+            stable = {k: v for k, v in m.items()
+                      if k not in ("query", "retrieved_at", "ingest_origin")}
+            digest = hashlib.sha256(json.dumps(stable, sort_keys=True).encode()).hexdigest()
+            snapshots.setdefault(m["raw_ref"], set()).add(digest)
+    merged["source_record_refs"] = list(snapshots)
+    merged["source_snapshots"] = {ref: sorted(values) for ref, values in snapshots.items()}
+    merged["duplicate_count"] = sum(map(len, snapshots.values()))
     merged["identity_key"] = cluster.identity
     merged["identity_confidence"] = cluster.confidence
     merged["field_sources"] = field_sources
     merged["field_conflicts"] = conflicts
-    merged["only_in_one_source"] = len({rec.get("source") for rec in members}) == 1
+    merged["only_in_one_source"] = len(merged["sources"]) == 1
     merged["mesh"] = _union_lists(members, "mesh")
     merged["references"] = _union_lists(members, "references")
     # Incremental-import provenance is additive: only emitted when a record in
@@ -430,7 +510,10 @@ def merge_cluster(cluster: Cluster, records: List[Dict[str, Any]]) -> Dict[str, 
     if state_members:
         merged["ingest_origins"] = sorted({rec.get("ingest_origin") or "response"
                                            for rec in members})
-        merged["import_state_refs"] = [rec.get("raw_ref") for rec in state_members]
+        merged["import_state_refs"] = list(dict.fromkeys(
+            ref for m in state_members for ref in
+            m.get("_prior", {}).get("source_record_refs", [m["raw_ref"]])
+        ))
     # Author identifiers travel with the winning author list (additive key: only
     # emitted when some source actually supplied identifiers, so plain-name runs
     # keep their pre-existing output byte-for-byte).
@@ -438,9 +521,27 @@ def merge_cluster(cluster: Cluster, records: List[Dict[str, Any]]) -> Dict[str, 
                      if rec.get("author_details")]
     if detail_values:
         detail_values.sort(key=lambda pair: (_priority("authors", pair[0]), pair[0] or ""))
-        chosen_details = detail_values[0][1]
-        if any(_author_identity_ids(detail) for detail in chosen_details):
-            merged["author_details"] = chosen_details
+        names = merged["authors"]
+        aligned = []
+        for index, name in enumerate(names):
+            item = {"name": name, "ids": {}}
+            for src, details in detail_values:
+                # Homonyms require the winning source's own ordered details.
+                if names.count(name) > 1:
+                    if src != field_sources.get("authors") or details is not next(
+                            m.get("author_details") for m in members
+                            if m.get("source") == src and m.get("authors") == names):
+                        continue
+                    matches = details[index:index + 1]
+                else:
+                    matches = [d for d in details if isinstance(d, dict) and d.get("name") == name]
+                if (len(matches) == 1 and _author_identity_ids(matches[0])
+                        and matches[0].get("name") == name):
+                    item = matches[0]
+                    break
+            aligned.append(item)
+        if any(_author_identity_ids(d) for d in aligned):
+            merged["author_details"] = aligned
     return merged
 
 

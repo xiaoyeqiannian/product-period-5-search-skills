@@ -29,21 +29,22 @@ counted as a coverage gap.
 | `cited_by` | citation count | source-reported; not comparable across sources |
 | `references` | outbound reference/citation list | unioned across merged members; entries as strings (DOI/PMID/id/citation) |
 | `mesh` | MeSH descriptors | Europe PMC/PubMed only; unioned across members |
-| `is_open_access` | OA flag | Europe PMC only |
+| `is_open_access` | OA flag | OpenAlex `open_access.is_oa` or Europe PMC `isOpenAccess`; explicit `false` is preserved |
 | `in_pubmed` | came from MEDLINE | Europe PMC `source == "MED"` |
 
 ## Source-native -> canonical
 
 | canonical | OpenAlex | Crossref | Europe PMC | PubMed |
 |---|---|---|---|---|
-| `title` | `title`/`display_name` | `title[0]` | `title` | `ArticleTitle` |
-| `authors` | `authorships[].author.display_name` | `author[].given/family` | `authorList[].author.fullName` | `AuthorList/Author` |
-| `journal` | `primary_location.source.display_name` | `container-title[0]` | `journalInfo.journal.title` | `Journal/Title` |
-| `year` | `publication_year` | `issued.date-parts[0][0]` | `pubYear` | `PubDate/Year` or `MedlineDate` |
+| `title` | `title`/`display_name` | `title[0]` + distinct `subtitle[]` | `title` | `ArticleTitle` |
+| `authors` | `authorships[].author.display_name`, else `raw_author_name`/`author.name`; author ids preserved | `author[].given/family`, group `name`, suffix, ORCID in `author_details` | `authorList.` fullName/firstName+lastName, else `authorString` | `AuthorList/Author` |
+| `journal` | `primary_location.source.display_name`, else `host_venue.display_name` | `container-title[0]` | `journalInfo.journal.title`/`medlineAbbreviation`, `journalTitle`, `journal.title` | `Journal/Title` |
+| `year` | `publication_year` | first of `issued`/`published-print`/`published-online`/`published`/`created` date-parts | `pubYear`, else year in `firstPublicationDate`/`electronicPublicationDate` | `PubDate/Year` or `MedlineDate` |
 | `doi` | `doi` or `ids.doi` | `DOI` | `doi` | `ArticleId[@IdType=doi]` |
-| `pmid` | `ids.pmid` | — | `pmid` | `PMID` |
+| `pmid` | `ids.pmid` | — | `pmid`, else numeric `id` when `source == "MED"` | `PMID` |
+| `volume`/`issue`/`pages` | `biblio` (work level or `primary_location.biblio`) | `volume`/`issue`/`page`, else `article-number` | `journalInfo.volume`/`issue`, else flat `volume`/`issue`; `pageInfo` | `JournalIssue`/`Pagination` |
 | `abstract` | `abstract_inverted_index` (rebuilt) | `abstract` (JATS stripped) | `abstractText` | `AbstractText` |
-| `type` | `type` | `type` | `pubTypeList.pubType[0]` | `journal_article` |
+| `type` | `type` | `type` | `pubTypeList.pubType[0]` or `pubType` | `journal_article` |
 | `cited_by` | `cited_by_count` | `is-referenced-by-count` | `citedByCount` | — |
 | `references` | `referenced_works` | `reference[]` (DOI/unstructured/key) | `referenceList.reference[]` (citation.doi/pmid/id/title) | — |
 
@@ -77,11 +78,14 @@ similarly), title (`title`/`dc:title`/`articleTitle`/`headline`/…), authors
 `full_name`, `given/family`, `given-name/surname`, `creator`, a nested
 single-author object, or a `";"`-joined / `"Family, Given"` string; signature
 order is preserved, a repeated name is kept when ORCID/Scopus/Semantic Scholar/
-OpenAlex ids differ, and those ids are carried in `author_details`), journal (`dc:source`/`publicationName`/`venue`/…), year/date
+OpenAlex ids differ, suffixes are retained on the name, and those ids are carried
+in `author_details`; an institution/affiliation label is never substituted for
+the author name), journal (`dc:source`/`publicationName`/`venue`/…), year/date
 (`publicationDate`/`prism:coverDate`/`pubdate`/`published`/`issued`), volume /
 issue / pages (`prism:pageRange` or `start_page`–`end_page`), references
 (`references`/`reference`/`citations`/`cited_references`/`reference_list`, kept
-as a list of strings).
+as a list of strings). Explicit falsy metadata (`cited_by: 0`,
+`is_open_access: false`) is kept as supplied rather than replaced by a fallback.
 
 `publication_title` is **not a blanket alias** for either field — Elsevier/
 ScienceDirect uses it as the *article* title (`publicationName` is the journal)

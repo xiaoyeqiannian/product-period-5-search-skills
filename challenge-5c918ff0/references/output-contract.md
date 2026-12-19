@@ -14,9 +14,9 @@ the contract happens to name things.
 | `topic` | string | the resolved research intent actually searched |
 | `summary` | object | counts, requested vs responded databases, timestamps |
 | `records` | array | merged unique papers, ranked (see below) |
-| `queries` | array | one row per request: source, query, URL, status, returned |
-| `query_log` | array | same requests with attempt count and report notes |
-| `source_status` | array | per-request audit incl. `http_status`, `error`, `reported_hits` |
+| `queries` | array | one row per source entry: origin, source, query, URL, status, returned |
+| `query_log` | array | same entries with attempt count and report notes |
+| `source_status` | array | per-entry audit incl. `http_status`, `error`, `reported_hits` |
 | `coverage` | object | per-source field-presence rates, single-source-only, gaps |
 | `deduplication` | object | strategy, keys, counts, every merge edge, review queue |
 | `conflicts` | array | records whose merged fields had disagreeing sources |
@@ -42,9 +42,10 @@ the contract happens to name things.
 | `title`, `authors`, `journal`, `year`, `doi`, `pmid`, `pmcid`, `openalex_id`, `type`, `volume`, `issue`, `pages`, `abstract`, `mesh` | merged values |
 | `references` | outbound citation/reference list, unioned across the merged members |
 | `sources` | databases that returned this paper |
-| `source_record_refs` | re-fetchable pointer to each raw member record |
+| `source_record_refs` | unique raw record pointers |
+| `source_snapshots` | SHA-256 digests per pointer, excluding run time, query and import origin. Legacy state lacks original content and counts once per pointer as `legacy`. A new observation cannot be compared to that unknown version. |
 | `source_queries` | exact queries that produced the members |
-| `duplicate_count` | how many raw records collapsed into this paper |
+| `duplicate_count` | number of distinct normalized source snapshots for this paper |
 | `identity_key` | e.g. `exact_doi`, `exact_pmid+fuzzy_title_year`, `singleton` |
 | `identity_confidence` | `high` (strong identifier) or `medium` (fuzzy only) |
 | `field_sources` | `{field: winning database}` — the per-field audit trail |
@@ -82,3 +83,11 @@ output rather than silently wrong.
   jsonschema error is in `validation.detail` and `status` is not `success`.
 - `available: false` — no contract was supplied (or `jsonschema` is missing, in
   which case required-key presence is still checked).
+
+## Search audit
+
+`summary.search_network_attempts` sums adapter-reported attempts, excluding DOI enrichment.
+The query on a local row describes the plan. Its `origin` is `local_import`,
+`local_missing`, or `case_declaration`. Only the last can carry a declared HTTP
+code. Live rows distinguish `network` from `unattempted`. In evidence.jsonl
+network entries use type `request` and other audit entries use their origin.
