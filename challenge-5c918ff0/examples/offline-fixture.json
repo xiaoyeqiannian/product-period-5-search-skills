@@ -1,0 +1,129 @@
+{
+  "_comment": "Synthetic rehearsal fixture for `joinsearch.py --offline`. The papers are invented for self-testing the dedup and merge plumbing; they are NOT real records and must never be reported as search results. Identifiers are deliberately non-resolving.",
+  "openalex": {
+    "records": [
+      {
+        "source": "openalex",
+        "source_id": "https://openalex.org/W9990000001",
+        "doi": "https://doi.org/10.5555/rehearsal.0001",
+        "pmid": "99000001",
+        "title": "Single-cell atlas of the pancreatic ductal adenocarcinoma microenvironment",
+        "authors": ["Ada Rehearsal", "Bo Fixture"],
+        "journal": "Journal of Rehearsal Oncology",
+        "year": 2021,
+        "type": "article",
+        "volume": "12",
+        "issue": "3",
+        "pages": "100-110",
+        "abstract": "A synthetic single-cell atlas describing tumour microenvironment cell states.",
+        "cited_by": 42,
+        "raw_ref": "openalex:works/W9990000001"
+      },
+      {
+        "source": "openalex",
+        "source_id": "https://openalex.org/W9990000002",
+        "doi": "10.5555/rehearsal.0002",
+        "pmid": null,
+        "title": "Spatial transcriptomics of pancreatic tumours",
+        "authors": ["Cy Rehearsal"],
+        "journal": "Rehearsal Methods",
+        "year": 2022,
+        "type": "article",
+        "abstract": "Synthetic spatial transcriptomics methods paper.",
+        "cited_by": 7,
+        "raw_ref": "openalex:works/W9990000002"
+      }
+    ]
+  },
+  "crossref": {
+    "records": [
+      {
+        "source": "crossref",
+        "source_id": "10.5555/rehearsal.0001",
+        "doi": "10.5555/REHEARSAL.0001",
+        "pmid": null,
+        "title": "Single-cell atlas of the pancreatic ductal adenocarcinoma microenvironment.",
+        "authors": ["Ada Rehearsal", "Bo Fixture"],
+        "journal": "J. Rehearsal Oncol.",
+        "year": 2021,
+        "type": "journal-article",
+        "volume": "12",
+        "issue": "3",
+        "pages": "100-110",
+        "abstract": null,
+        "cited_by": 40,
+        "raw_ref": "crossref:works/10.5555/rehearsal.0001"
+      },
+      {
+        "source": "crossref",
+        "source_id": "10.5555/rehearsal.0003",
+        "doi": "10.5555/rehearsal.0003",
+        "pmid": null,
+        "title": "A synthetic review of pancreatic cancer immunology",
+        "authors": ["Di Rehearsal"],
+        "journal": "Rehearsal Reviews",
+        "year": 2020,
+        "type": "journal-article",
+        "abstract": "Synthetic review abstract.",
+        "cited_by": 5,
+        "raw_ref": "crossref:works/10.5555/rehearsal.0003"
+      }
+    ]
+  },
+  "europepmc": {
+    "records": [
+      {
+        "source": "europepmc",
+        "source_id": "99000001",
+        "doi": "10.5555/rehearsal.0001",
+        "pmid": "99000001",
+        "pmcid": "PMC9900001",
+        "title": "Single-cell atlas of the pancreatic ductal adenocarcinoma microenvironment",
+        "authors": ["Ada Rehearsal", "Bo Fixture"],
+        "journal": "Journal of Rehearsal Oncology",
+        "year": "2021",
+        "type": "journal_article",
+        "abstract": "A synthetic single-cell atlas describing tumour microenvironment cell states and subtypes.",
+        "cited_by": 41,
+        "mesh": ["Pancreatic Neoplasms", "Tumor Microenvironment"],
+        "is_open_access": "Y",
+        "in_pubmed": true,
+        "raw_ref": "europepmc:MED/99000001"
+      },
+      {
+        "source": "europepmc",
+        "source_id": "PPR9900009",
+        "doi": null,
+        "pmid": null,
+        "title": "Tumour microenvironment heterogeneity in pancreatic ductal adenocarcinoma",
+        "authors": ["Eve Rehearsal"],
+        "journal": null,
+        "year": 2023,
+        "type": "preprint",
+        "abstract": "Synthetic preprint abstract.",
+        "cited_by": 0,
+        "mesh": [],
+        "is_open_access": "Y",
+        "in_pubmed": false,
+        "raw_ref": "europepmc:PPR/PPR9900009"
+      },
+      {
+        "source": "europepmc",
+        "source_id": "PPR9900010",
+        "doi": null,
+        "pmid": null,
+        "title": "Tumor microenvironment heterogeneity in pancreatic ductal adenocarcinoma",
+        "authors": ["Eve Rehearsal"],
+        "journal": null,
+        "year": 2023,
+        "type": "preprint",
+        "abstract": "Synthetic preprint abstract, second copy with the US spelling.",
+        "cited_by": 0,
+        "mesh": [],
+        "is_open_access": "Y",
+        "in_pubmed": false,
+        "raw_ref": "europepmc:PPR/PPR9900010"
+      }
+    ]
+  }
+}

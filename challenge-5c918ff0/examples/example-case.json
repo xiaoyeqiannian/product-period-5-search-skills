@@ -1,0 +1,38 @@
+{
+  "case_id": "rehearsal-mdb-001",
+  "title": "Rehearsal case: deterministic multi-database search (no network)",
+  "research_question": "single-cell transcriptomics pancreatic ductal adenocarcinoma tumour microenvironment",
+  "databases": ["openalex", "crossref", "europepmc"],
+  "max_results": 25,
+  "output_contract": {
+    "type": "object",
+    "required": [
+      "case_id",
+      "status",
+      "topic",
+      "records",
+      "queries",
+      "source_status",
+      "coverage",
+      "deduplication",
+      "conflicts",
+      "uncertainties",
+      "changes",
+      "validation"
+    ],
+    "properties": {
+      "case_id": {"type": "string"},
+      "status": {"type": "string"},
+      "topic": {"type": "string"},
+      "records": {"type": "array"},
+      "queries": {"type": "array"},
+      "source_status": {"type": "array"},
+      "coverage": {"type": "object"},
+      "deduplication": {"type": "object"},
+      "conflicts": {"type": "array"},
+      "uncertainties": {"type": "array"},
+      "changes": {"type": "array"},
+      "validation": {"type": "object"}
+    }
+  }
+}
