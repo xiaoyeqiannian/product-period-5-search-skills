@@ -1,6 +1,6 @@
 ---
 name: latest-literature-tracker
-description: Run a reproducible incremental literature-tracking pipeline over organizer-provided source records: read the case, diff the current window against the prior snapshot, deduplicate and classify new/version/correction/retraction entries, then emit an evidence-backed new-item list with idempotent reminders and an honest result.json.
+description: Run a reproducible incremental literature-tracking pipeline over organizer-provided source records. A bundled deterministic Python script (scripts/track.py) loads JSON/JSONL/CSV sources, diffs the current window against the prior snapshot using instant-based timezone/watermark rules, merges aliases via the reference graph, classifies new/version/correction/retraction/previously-seen/uncertain/out-of-window entries, and emits a rich contract-complete result.json (queries, iterations, results, excluded, reference_graph, reminders, quality_checks, evidence, uncertainty, change_record) with idempotent reminders; a manual procedure is the fallback.
 ---
 
 # Latest Literature Tracker
@@ -10,7 +10,8 @@ You are installed at `/skills/weekly-skill`. Read the actual runtime inputs befo
 
 ## Bundled resources (read them; they are authoritative for the exact rules)
 
-- `references/normalization-and-dedup.md` — exact DOI/arXiv/title normalization, stable-key priority, merge rules, window/delayed-index rules.
+- `scripts/track.py` — a deterministic, stdlib-only Python implementation of the full pipeline. **Run it first** (see "Primary execution path"); the prose procedure is the manual fallback.
+- `references/normalization-and-dedup.md` — exact DOI/arXiv/title normalization, stable-key priority, merge rules, window/delayed-index rules (the script mirrors this spec).
 - `references/reminder-rules.md` — reminder key format, suppression matrix, idempotency self-check.
 - `references/result-schema.md` — how to derive the top-level keys from `output_contract` and the fallback result.json shape.
 - `templates/subscription.template.json` — a subscription-config template.
@@ -23,10 +24,31 @@ When a rule in this SKILL.md is vague, the matching `references/` file is the co
 - Work under `/app/work`; write final deliverables under `/app/output`.
 - `/app/output/result.json` MUST be valid JSON and MUST:
   - include a `case_id` copied verbatim from `/input/case.json` (never `runtime-assigned` or any placeholder);
-  - include EVERY field declared by the case's `output_contract`. Read that contract from the case first. If it is a **list of field-name strings**, emit exactly one top-level key per element. If it is an object, populate its declared fields. If it is absent, use the fallback keys in `references/result-schema.md` (`case_id`, `subscription`, `results`, `evidence`, `status`, `uncertainty`, `change_record`).
+  - include EVERY field declared by the case's `output_contract`. Read that contract from the case first. If it is a **list of field-name strings**, emit exactly one top-level key per element. If it is an object, populate its declared fields. If it is a partial list or absent, use the full fallback keys in `references/result-schema.md` (`case_id`, `subscription`, `queries`, `iterations`, `results`, `excluded`, `reference_graph`, `reminders`, `quality_checks`, `evidence`, `status`, `uncertainty`, `change_record`) and keep every contract-required key.
 - No live remote coverage is allowed. Never fetch external databases, feeds, or publisher sites. Never invent citations, DOIs, journals, dates, versions, statuses, or full text.
 - This is an incremental-tracking skill, not a one-shot topical search. The deliverable is a reproducible tracking chain: subscribe → window query → snapshot diff → new-item list → rule-based reminder.
 - Save `/app/output/result.json` as soon as it is coherent and valid, then improve it incrementally; a partial-but-honest result beats a missing one.
+
+## Primary execution path (run the bundled deterministic tracker)
+
+You do **not** need to re-implement the algorithm from prose. A deterministic, stdlib-only reference implementation of the exact rules below ships with this Skill at `scripts/track.py`. Use it first — it removes ambiguity and guarantees a complete, genuinely-derived `result.json`.
+
+1. **Locate the script.** Try, in order:
+   - `/skills/weekly-skill/scripts/track.py`
+   - the `scripts/track.py` file sitting next to this SKILL.md
+2. **Run it** against the runtime inputs:
+   ```bash
+   python3 /skills/weekly-skill/scripts/track.py /input /app/output
+   ```
+   (Python 3 standard library only — no network, no third-party packages.)
+3. The script reads `/input/case.json`, loads every source file the case points to, computes the snapshot diff / dedup / classification / reminder set, and **writes `/app/output/result.json`** (contract-complete: every `output_contract` field + a true `case_id`). It also writes a skeleton `result.json` first, so there is always a valid file even on early failure. It prints a one-line JSON summary like `{"ok": true, "case_id": "...", "results": N, "reminders": M}`.
+4. **Verify the run.** Confirm `/app/output/result.json` exists, parses as JSON, contains the case's `case_id` and every `output_contract` field. If `ok` is true and the file is valid, you are done — do not recompute anything.
+
+**Input/format tolerance (v4).** `scripts/track.py` loads JSON (Crossref, EuropePMC, arXiv, publisher, generic), JSONL/NDJSON, and CSV sources; accepts `sources` as a list, a dict, or auto-discovers source files when the field is absent; parses window/watermark/date fields as instants in the case timezone (including explicit `Z`/offset timestamps) and applies a prior watermark only to in-window records; resolves alias/preprint↔published merges only via normalized IDs or explicit reference-graph/relation edges; and tolerates `output_contract` as a list, dict, subset, or absent. Missing prior state, unparsable sources, or missing window bounds are recorded in `status.warnings`/`status.errors` and `uncertainty` — never fabricated.
+
+**Rich output (v4).** With no or partial `output_contract`, the result carries all 13 fallback keys. Beyond `case_id`/`subscription`/`results`/`evidence`/`status`/`uncertainty`/`change_record`, it emits: `queries` (executed query plan with window/sources), `iterations` (per-round query id + count rule + result count), `excluded` (out-of-window entities with `reason`/`excluded_reason`), `reference_graph` (retained graph edges plus explicit relation edges with provenance), `reminders` (one object per emitted reminder: key, stable_key, classification, title, reason, source_locations, window, delayed_index), and `quality_checks` (`window_bounds`, `dedup`, `reminder_idempotency`, `honest_suppression` with pass/fail + detail). `results` entries include stable_key, key_type, classification, title, authors, journal, published_date, index_date, declared_date, delayed_index, source_locations, aliases, prior_match, version, retraction_target, title_changed/previous_title/metadata_delta, evidence, and reminder. `status` includes `state`, `warnings`, `errors`, `counts`, and `source_formats`.
+
+Only if the script cannot run (no `python3`, permission denied, non-zero exit and an invalid/incomplete result) fall back to the **manual procedure** below, which implements the same rules. Never copy pre-made results: the script derives every value from the actual input files.
 
 ## Source-bound case structure (read, don't assume)
 
@@ -39,7 +61,7 @@ The three fixed cases are source-bound: each ships actual scientific records wit
 - **Incremental import states.** The case supplies explicit organizer-local import states (watermarks / "already indexed" markers). Use exactly these as the prior snapshot and recency rule. Do not reconstruct a snapshot from raw records alone when the case provides a state file; if it provides none, say so and diff against an explicit empty prior.
 - **Reference graph.** The retained reference graph links works (preprint↔published, version chains, citations). Use it to merge a preprint with its published version, resolve DOI↔arXiv equivalence, and carry relevance/citation evidence into `evidence`. Merge only on an explicit graph edge or a normalized-ID match — never on fuzzy title similarity. When an edge connects a preprint (arXiv id) to its published version (DOI), canonicalize the merged record under the published DOI; keep both source locations and record the merge in `evidence`.
 
-## Procedure (do these in order)
+## Manual fallback procedure (only if the bundled script cannot run)
 
 1. **Read inputs once.** Read `/input/case.json` and `/input/task.md`. Record the case identifier, the research question, the source set, the query text, the timezone, and the half-open window `[start, end)`. Read every source-record and snapshot file the case points to. Do not re-query data you already hold.
 
@@ -74,10 +96,10 @@ The three fixed cases are source-bound: each ships actual scientific records wit
 
 ## Output shape (fallback when output_contract is absent)
 
-Return `/app/output/result.json` as a JSON object with at least the keys in `references/result-schema.md` (`case_id`, `subscription`, `results`, `evidence`, `status`, `uncertainty`, `change_record`). For candidates, `results` carries candidate metadata, classification, rank, stable key, and source locations; `evidence` carries query, source location, prior-snapshot comparison, and decision reason for every result.
+Return `/app/output/result.json` as a JSON object with the keys in `references/result-schema.md` (`case_id`, `subscription`, `queries`, `iterations`, `results`, `excluded`, `reference_graph`, `reminders`, `quality_checks`, `evidence`, `status`, `uncertainty`, `change_record`). `results` carries per-entity metadata, classification, stable key, source locations, and provenance; `evidence` carries query, source location, prior-snapshot comparison, and decision reason for every entity; `excluded` carries out-of-window entities with reasons; `queries`/`iterations`/`reference_graph`/`reminders`/`quality_checks` make the tracking run auditable end to end.
 
 ## Example (illustrative only — never submit pre-made results)
 
 Input: `{"case_id":"example-case","research_question":"...","sources":["snapshot-a.json"],"window":{"start":"2026-01-01T00:00:00Z","end":"2026-01-08T00:00:00Z"},"prior_snapshot_id":"snapshot-0"}`.
 
-Output: `{"case_id":"example-case","results":[],"evidence":[],"status":{"state":"empty_window","warnings":[],"errors":[]},"uncertainty":[],"change_record":{"prior_snapshot_id":"snapshot-0","current_snapshot_id":"snapshot-a.json"}}`.
+Output: `{"case_id":"example-case","subscription":{"research_question":"...","query":"...","window":{"start":"2026-01-01T00:00:00Z","end":"2026-01-08T00:00:00Z"},"prior_snapshot_id":"snapshot-0"},"queries":[],"iterations":[],"results":[],"excluded":[],"reference_graph":{"edges":[],"sources":[]},"reminders":[],"quality_checks":[],"evidence":[],"status":{"state":"empty_window","warnings":[],"errors":[],"counts":{}},"uncertainty":[],"change_record":{"prior_snapshot_id":"snapshot-0","current_snapshot_ids":[],"counts":{},"dedup_actions":[],"reminder_keys":[]}}`.
