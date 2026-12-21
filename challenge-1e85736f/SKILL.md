@@ -44,9 +44,9 @@ You do **not** need to re-implement the algorithm from prose. A deterministic, s
 3. The script reads `/input/case.json`, loads every source file the case points to, computes the snapshot diff / dedup / classification / reminder set, and **writes `/app/output/result.json`** (contract-complete: every `output_contract` field + a true `case_id`). It also writes a skeleton `result.json` first, so there is always a valid file even on early failure. It prints a one-line JSON summary like `{"ok": true, "case_id": "...", "results": N, "reminders": M}`.
 4. **Verify the run.** Confirm `/app/output/result.json` exists, parses as JSON, contains the case's `case_id` and every `output_contract` field. If `ok` is true and the file is valid, you are done — do not recompute anything.
 
-**Input/format tolerance (v4).** `scripts/track.py` loads JSON (Crossref, EuropePMC, arXiv, publisher, generic), JSONL/NDJSON, and CSV sources; accepts `sources` as a list, a dict, or auto-discovers source files when the field is absent; parses window/watermark/date fields as instants in the case timezone (including explicit `Z`/offset timestamps) and applies a prior watermark only to in-window records; resolves alias/preprint↔published merges only via normalized IDs or explicit reference-graph/relation edges; and tolerates `output_contract` as a list, dict, subset, or absent. Missing prior state, unparsable sources, or missing window bounds are recorded in `status.warnings`/`status.errors` and `uncertainty` — never fabricated.
+**Input/format tolerance (v5).** `scripts/track.py` loads JSON (Crossref, EuropePMC, arXiv, publisher, generic), JSONL/NDJSON, and CSV sources; accepts `sources` as a list, a dict, or auto-discovers source files when the field is absent; parses window/watermark/date fields as instants in the case timezone (including explicit `Z`/offset timestamps) and applies a prior watermark only to in-window records; resolves alias/preprint↔published merges only via normalized IDs or explicit reference-graph/relation edges; and tolerates `output_contract` as a list, dict, subset, or absent. Missing prior state, unparsable sources, or missing window bounds are recorded in `status.warnings`/`status.errors` and `uncertainty` — never fabricated.
 
-**Rich output (v4).** With no or partial `output_contract`, the result carries all 13 fallback keys. Beyond `case_id`/`subscription`/`results`/`evidence`/`status`/`uncertainty`/`change_record`, it emits: `queries` (executed query plan with window/sources), `iterations` (per-round query id + count rule + result count), `excluded` (out-of-window entities with `reason`/`excluded_reason`), `reference_graph` (retained graph edges plus explicit relation edges with provenance), `reminders` (one object per emitted reminder: key, stable_key, classification, title, reason, source_locations, window, delayed_index), and `quality_checks` (`window_bounds`, `dedup`, `reminder_idempotency`, `honest_suppression` with pass/fail + detail). `results` entries include stable_key, key_type, classification, title, authors, journal, published_date, index_date, declared_date, delayed_index, source_locations, aliases, prior_match, version, retraction_target, title_changed/previous_title/metadata_delta, evidence, and reminder. `status` includes `state`, `warnings`, `errors`, `counts`, and `source_formats`.
+**Rich output (v5).** With no or partial `output_contract`, the result carries all 13 fallback keys. Beyond `case_id`/`subscription`/`results`/`evidence`/`status`/`uncertainty`/`change_record`, it emits: `queries` (executed query plan with window/sources), `iterations` (per-round query id + count rule + result count), `excluded` (out-of-window entities with `reason`/`excluded_reason`), `reference_graph` (retained graph edges plus explicit relation edges with provenance), `reminders` (one object per emitted reminder: key, stable_key, classification, title, reason, source_locations, window, delayed_index), and `quality_checks` (`window_bounds`, `dedup`, `reminder_idempotency`, `honest_suppression` with pass/fail + detail). `results` entries include stable_key, key_type, classification, title, authors, journal, published_date, index_date, declared_date, delayed_index, source_locations, aliases, prior_match, version, retraction_target, title_changed/previous_title/metadata_delta, evidence, and reminder. `status` includes `state`, `warnings`, `errors`, `counts`, and `source_formats`.
 
 Only if the script cannot run (no `python3`, permission denied, non-zero exit and an invalid/incomplete result) fall back to the **manual procedure** below, which implements the same rules. Never copy pre-made results: the script derives every value from the actual input files.
 
@@ -97,6 +97,49 @@ The three fixed cases are source-bound: each ships actual scientific records wit
 ## Output shape (fallback when output_contract is absent)
 
 Return `/app/output/result.json` as a JSON object with the keys in `references/result-schema.md` (`case_id`, `subscription`, `queries`, `iterations`, `results`, `excluded`, `reference_graph`, `reminders`, `quality_checks`, `evidence`, `status`, `uncertainty`, `change_record`). `results` carries per-entity metadata, classification, stable key, source locations, and provenance; `evidence` carries query, source location, prior-snapshot comparison, and decision reason for every entity; `excluded` carries out-of-window entities with reasons; `queries`/`iterations`/`reference_graph`/`reminders`/`quality_checks` make the tracking run auditable end to end.
+
+## Screening, ranking and exception handling (v5–v6)
+
+- **Transparent screening/ranking (never silent filtering).** Every result entity carries a `screening` block with the query terms it matched, its deterministic rank, and an explicit statement that query-term overlap is recorded evidence only — it never removes a record. The top-level `screening` object lists all candidates with their basis plus `omissions` (`out_of_window`, `uncertain`, `not_covered`, `source_errors`), so a reviewer sees both what was kept and what was left out and why.
+- **Source error payloads, rate limits and schema drift.** A source file that contains an HTTP/rate-limit/timeout/auth error payload (for example `{"status": 429, "message": "Too Many Requests"}`) or a non-empty unrecognized wrapper is never silently treated as an empty source. It is recorded in `status.errors`, `status.source_errors` (kind/http_status/retryable/retry_after), a bounded `retry_plan` (per-source retryable flag + action), `uncertainty`, and `screening.omissions.source_errors`; a parse failure raises an explicit error instead of yielding zero records. The partial result is still written and honest.
+- **Notice/relation tolerance.** Crossref `update-to` entries and retraction/correction notices, EuropePMC `commentCorrectionList` (single object or list) and `pubTypeList` values are normalized into relation edges, so retraction/correction notices classify as `correction_or_retraction`, version links as `version_update`, and a target cited by PMID/PMCID resolves to its DOI/arXiv entity through an alternate-identifier map (no phantom alias keys).
+- **Contract aliases.** Declared `output_contract` names are matched after normalization, including common synonyms and Chinese names (for example `排序筛选依据` → `screening`), so an unexpected contract spelling still receives a real derived value instead of `null`.
+
+## Minimal call example (illustrative only — not a case result)
+
+Input directory `/input` holds:
+
+```json
+{"case_id": "example-2026w01",
+ "research_question": "solid-state electrolyte interface coatings",
+ "query": "solid-state electrolyte interface coating AND indexed:[2026-01-01..2026-01-08]",
+ "timezone": "Asia/Shanghai",
+ "window": {"start": "2026-01-01T00:00:00+08:00", "end": "2026-01-08T00:00:00+08:00"},
+ "prior_snapshot_id": "prior-2025-12-31",
+ "sources": [{"name": "crossref", "path": "sources/crossref.json", "role": "current_window"}],
+ "output_contract": ["case_id", "subscription", "results", "evidence", "status", "uncertainty", "change_record"]}
+```
+
+Call:
+
+```bash
+python3 /skills/weekly-skill/scripts/track.py /input /app/output
+```
+
+Illustrative output (truncated sketch only): `{"case_id": "example-2026w01", "subscription": {...}, "queries": [...], "iterations": [...], "results": [{"stable_key": "10.5555/example.1", "classification": "new", "delayed_index": false, "source_locations": ["crossref"], "screening": {...}, "reminder": "example-2026w01#...#10.5555/example.1#new"}], "excluded": [], "reference_graph": {"edges": [], "sources": []}, "reminders": [{"reminder_key": "...", "stable_key": "10.5555/example.1", "classification": "new"}], "quality_checks": [...], "screening": {"candidates": [...], "omissions": {...}}, "evidence": [...], "status": {"state": "ok", "warnings": [], "errors": [], "source_errors": [], "retry_plan": []}, "uncertainty": [], "change_record": {...}}`.
+
+## Subscription lifecycle (add / pause / view one increment)
+
+- **Add a subscription:** copy `templates/subscription.template.json`, set `research_question`, `query`, `timezone`, half-open `window`, `prior_snapshot_id` and the source list; place it as `/input/case.json` (with `task.md`) and run `scripts/track.py /input /app/output`.
+- **View one increment:** read `/app/output/result.json` — `results` (in-window entities with classification), `reminders` (only `new` / `version_update` / `correction_or_retraction`), `uncertainty`, `screening.omissions`, `status`. Never report suppressed (`previously_seen` / `uncertain`) items as new.
+- **Advance to the next window:** set the new `window.start` to the previous `window.end` (keep windows contiguous and half-open), set `prior_snapshot_id` to the previous snapshot and replace the prior state with the current records; rerunning the same input must be idempotent (identical `result.json`, zero additional reminders).
+- **Pause / resume:** stop invoking the run and keep the last `change_record` (prior snapshot id, window, counts, reminder keys); resuming reuses that state as the prior snapshot — no state is stored outside the provided files.
+
+## Maintenance and self-check
+
+- **Self-check after every run:** confirm `status.errors` is empty (or explains a handled source error), `status.counts` equals the length of `results`/`excluded`, `quality_checks` all report `passed: true`, every `output_contract` field exists, and rerunning produces a byte-identical `result.json`.
+- **Script maintenance:** `scripts/track.py` is stdlib-only Python 3 (mirror of `references/`); any rule change must update both script and reference, then rerun the synthetic checks (classification, alias merge, window/watermark instant comparison, reminder suppression, error-payload retry).
+- **Version:** skill package v6 (2026-12); if a rule or script changes, bump this version in `SUBMISSION.md` and `references/result-schema.md`.
 
 ## Example (illustrative only — never submit pre-made results)
 

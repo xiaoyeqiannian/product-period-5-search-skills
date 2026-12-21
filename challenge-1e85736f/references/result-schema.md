@@ -29,7 +29,9 @@
   "reminders": [ { "reminder_key": "case#query#start#end#stable_key#classification", "stable_key": "...", "classification": "new|version_update|correction_or_retraction", "title": "...", "reason": "...", "source_locations": ["..."], "window": {"start":"...","end":"..."}, "delayed_index": false } ],
   "quality_checks": [ { "check": "window_bounds|dedup|reminder_idempotency|honest_suppression", "rule": "...", "passed": true, "detail": "..." } ],
   "evidence": [ { "stable_key": "...", "query_id": "q1", "query": "...", "prior_snapshot_id": "...", "window": {"start":"...","end":"..."}, "classification": "...", "decision": "...", "reason": "...", "evidence": "...", "source_locations": ["..."], "in_prior": false, "prior_match": null, "delayed_index": false } ],
-  "status": { "state": "ok|partial|empty_window|error|non_replayable", "warnings": ["..."], "errors": ["..."], "counts": {"new":N,"version_update":N,"correction_or_retraction":N,"previously_seen":N,"uncertain":N,"out_of_window":N}, "source_formats": {"crossref": "loaded"} },
+  "screening": { "method": "...", "query_terms": ["..."], "ranking_basis": "...", "candidates": [{"rank": 1, "stable_key": "...", "classification": "...", "query_terms_matched": ["..."], "included": true}], "omissions": {"out_of_window": [], "uncertain": [], "not_covered": "...", "source_errors": []} },
+  "retry_plan": [{"source": "crossref", "kind": "rate_limit|timeout|auth|server_error|source_error|read_or_parse_error", "retryable": true, "attempts": [...], "action": "...", "http_status": 429, "retry_after": 30}],
+  "status": { "state": "ok|partial|empty_window|error|non_replayable", "warnings": ["..."], "errors": ["..."], "counts": {"new":N,"version_update":N,"correction_or_retraction":N,"previously_seen":N,"uncertain":N,"out_of_window":N}, "source_formats": {"crossref": "loaded"}, "source_errors": [{"source": "...", "kind": "...", "http_status": 429, "retryable": true, "retry_after": 30, "message": "..."}], "retry_plan": [...], "unrecognized_sources": [] },
   "uncertainty": [ { "stable_key": "...", "record": "...", "issue": "...", "handling": "..." } ],
   "change_record": { "prior_snapshot_id": "...", "prior_watermark": "...", "current_snapshot_ids": ["crossref","europepmc","arxiv","reference-graph"], "current_sources": ["..."], "reference_graph_sources": ["reference-graph"], "workflow_sources": ["workflows/queries.json"], "counts": {"new":N,"version_update":N,"correction_or_retraction":N,"previously_seen":N,"uncertain":N,"out_of_window":N}, "dedup_actions": ["..."], "merge_notes": ["..."], "reminder_keys": ["case#query#start#end#stable_key#classification"], "rerun_note": "replayable|non_replayable（原因）" }
 }
@@ -43,6 +45,12 @@
 - `results` 只放窗内实体（含 `new` / `version_update` / `correction_or_retraction` / `previously_seen` / `uncertain`），每实体一行；`out_of_window` 实体放入 `excluded` 并保留 `reason`，不混入 `results`。
 - `queries` / `iterations` 记录实际执行的查询计划与逐轮计数口径（原始记录数 → 窗内唯一实体数）；`reference_graph` 保留图谱边与显式关系边；`reminders` 只含已发提醒对象，其 `reminder_key` 与 `change_record.reminder_keys` 一致；`quality_checks` 至少包含 `window_bounds`、`dedup`、`reminder_idempotency`、`honest_suppression` 四项自检。
 - `status.state` 在存在不确定记录、抑制项或源加载告警时为 `partial`，但 `status.errors` 为空；若输入缺失导致无法完整运行，`status.errors` 写明错误且仍尽早落盘结果。
+
+## v5 字段备注
+
+- `screening`：透明筛选/排序依据与遗漏说明（`results[].screening` + 顶层 `screening`）；查询词重叠只作记录证据，**不得**据此剔除记录或宣称科学相关性结论。
+- `status.source_errors` / `status.retry_plan`（顶层同含 `retry_plan`）：来源返回限流/超时/鉴权/服务端错误载荷、解析失败或无法识别包装结构时逐源记录，`retryable` 给出是否可重试；部分结果照常落盘并写入 `uncertainty`。
+- `output_contract` 字段名按归一化匹配，支持常见同义/中文名（如 `排序筛选依据` → `screening`），匹配到已有派生值的键直接复用该值（v6 起最终契约循环实际调用该派生逻辑；只有确实无法派生的键才是 `null` + `status.warnings`）。
 
 ## 诚实性要求
 
