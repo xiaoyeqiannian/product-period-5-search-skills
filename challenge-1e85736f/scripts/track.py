@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
-"""Deterministic, stdlib-only incremental literature tracker (v5).
+"""Deterministic, stdlib-only incremental literature tracker (v4).
 
 Mirrors the exact rules in `references/normalization-and-dedup.md`,
 `references/reminder-rules.md` and `references/result-schema.md`. It reads a
 case directory (case.json + the source files the case points to), diffs the
 current window against the prior import state, merges aliases via the retained
 reference graph, classifies every entity, and writes a contract-complete,
-genuinely-derived result.json. v5 adds source error-payload/retry reporting,
-Crossref `update-to` and EuropePMC `pubType` list handling, window-continuity
-evidence, transparent screening/ranking/omissions output and output_contract
-alias/schema tolerance without changing v4 classification semantics.
+genuinely-derived result.json.
 
 Usage:
     python3 track.py <input_dir> <output_dir>
@@ -41,12 +38,8 @@ RETRACT_TITLE_RE = re.compile(
 
 RETRACTION_REL_TYPES = {
     "retraction-of", "is-retraction-of", "retracts", "retracted-by",
-    "is-retracted-by", "has-retraction", "has-retractions",
     "correction-of", "is-correction-of", "erratum-of", "is-erratum-of",
-    "is-corrected-by", "has-correction", "has-corrections",
-    "expression-of-concern-for", "is-expression-of-concern-for",
-    "has-expression-of-concern", "expression-of-concern", "removes",
-    "is-removed-by", "has-removal",
+    "expression-of-concern-for", "expression-of-concern", "removes",
 }
 VERSION_REL_TYPES = {
     "is-version-of", "version-of", "has-version", "update-to", "has-update",
@@ -58,18 +51,6 @@ MERGE_REL_TYPES = {
     "same-as", "equivalent-to", "duplicate-of", "is-same-as",
 }
 SUPPRESSED_CLASSES = ("previously_seen", "uncertain", "out_of_window")
-CLASS_PRIORITY = {
-    "correction_or_retraction": 0,
-    "version_update": 1,
-    "new": 2,
-    "previously_seen": 3,
-    "uncertain": 4,
-}
-QUERY_STOPWORDS = {
-    "and", "or", "not", "the", "for", "with", "from", "into", "over", "under",
-    "indexed", "window", "query", "search", "track", "tracking", "literature",
-    "paper", "papers", "work", "works", "new", "latest", "current", "update",
-}
 
 
 def _s(v):
@@ -338,7 +319,7 @@ def _relation_dict(v):
         for item in v:
             if isinstance(item, dict):
                 t = _s(item.get("type") or item.get("relation") or item.get("kind"))
-                ident = item.get("id") or item.get("doi") or item.get("DOI") or item.get("target")
+                ident = item.get("id") or item.get("doi") or item.get("target")
                 if t and ident:
                     rel.setdefault(t.lower(), []).append({"id": ident})
         return rel
@@ -346,21 +327,6 @@ def _relation_dict(v):
 
 
 def _norm_type(v):
-    if v is None:
-        return None
-    if isinstance(v, dict):
-        for k in ("pubType", "type", "name", "value"):
-            if v.get(k) is not None:
-                r = _norm_type(v.get(k))
-                if r:
-                    return r
-        vals = [_norm_type(x) for x in v.values()]
-        vals = [x for x in vals if x]
-        return "; ".join(vals) if vals else None
-    if isinstance(v, (list, tuple, set)):
-        vals = [_norm_type(x) for x in v]
-        vals = [x for x in vals if x]
-        return "; ".join(vals) if vals else None
     s = _s(v)
     return s.lower().strip() if s else None
 
@@ -464,34 +430,7 @@ def extract_crossref_item(it, source):
     if isinstance(ct, list):
         ct = ", ".join(str(x) for x in ct if x)
     r["journal"] = _s(ct)
-    rel = dict(it.get("relation")) if isinstance(it.get("relation"), dict) else _relation_dict(it.get("relation"))
-    # Crossref exposes retraction/correction/update notices through top-level
-    # `update-to` entries (list of {type, DOI}); map them onto relation edges so
-    # the notice is classified and its target is reported instead of looking new.
-    update_to = it.get("update-to")
-    if update_to:
-        entries = update_to if isinstance(update_to, list) else [update_to]
-        for u in entries:
-            if isinstance(u, str):
-                u = {"DOI": u, "type": "update"}
-            if not isinstance(u, dict):
-                continue
-            utype = _norm_type(u.get("type") or u.get("relation") or "update") or "update"
-            ident = u.get("DOI") or u.get("doi") or u.get("id") or u.get("target")
-            if not ident:
-                continue
-            item = {"id": ident, "type": utype}
-            if "retract" in utype:
-                rel.setdefault("retraction-of", []).append(item)
-            elif "correct" in utype or "errat" in utype:
-                rel.setdefault("correction-of", []).append(item)
-            elif "concern" in utype or "expression" in utype:
-                rel.setdefault("expression-of-concern-for", []).append(item)
-            elif "remove" in utype:
-                rel.setdefault("removes", []).append(item)
-            else:
-                rel.setdefault("update-to", []).append(item)
-    r["relation"] = rel
+    r["relation"] = it.get("relation") if isinstance(it.get("relation"), dict) else {}
     r["assertion"] = it.get("assertion") if isinstance(it.get("assertion"), list) else []
     ev = it.get("event")
     r["event"] = ev if isinstance(ev, (list, dict)) else []
@@ -532,39 +471,20 @@ def extract_europepmc_item(it, source, tz):
     r["authors_raw"] = _s(it.get("authorString")) or ("; ".join(r["authors"]) if r["authors"] else None)
     r["journal"] = _s(it.get("journalTitle") or it.get("journalInfo") or it.get("journal"))
     r["year"] = _s(it.get("pubYear") or it.get("yearOfPublication"))
-    pub_type = it.get("pubType")
-    if pub_type is None:
-        ptl = it.get("pubTypeList")
-        if isinstance(ptl, dict):
-            pub_type = ptl.get("pubType")
-        elif isinstance(ptl, (list, str)):
-            pub_type = ptl
-    if pub_type is None:
-        pub_type = it.get("type")
-    r["raw_type"] = _norm_type(pub_type)
+    r["raw_type"] = _norm_type(it.get("pubType") or it.get("type"))
     r["relation"] = _relation_dict(it.get("relation"))
-    cc_list = it.get("commentCorrectionList")
-    cc_items = None
-    if isinstance(cc_list, dict):
-        cc_items = cc_list.get("commentCorrection")
-        if isinstance(cc_items, dict):
-            cc_items = [cc_items]
-    elif isinstance(cc_list, list):
-        cc_items = cc_list
-    if isinstance(cc_items, list):
-        for cc in cc_items:
-            if not isinstance(cc, dict):
-                continue
-            t = _norm_type(cc.get("type")) or ""
-            ident = cc.get("id") or cc.get("doi") or cc.get("DOI")
-            if not ident:
-                continue
-            if "retract" in t:
-                r["relation"].setdefault("retraction-of", []).append({"id": ident, "type": t})
-            elif "correct" in t or "errat" in t:
-                r["relation"].setdefault("correction-of", []).append({"id": ident, "type": t})
-            elif "concern" in t or "expression" in t:
-                r["relation"].setdefault("expression-of-concern-for", []).append({"id": ident, "type": t})
+    if isinstance(it.get("commentCorrectionList"), dict):
+        items = it["commentCorrectionList"].get("commentCorrection")
+        if isinstance(items, list):
+            for cc in items:
+                if isinstance(cc, dict):
+                    t = _norm_type(cc.get("type")) or ""
+                    ident = cc.get("id") or cc.get("doi")
+                    if ident:
+                        if "retract" in t:
+                            r["relation"].setdefault("retraction-of", []).append({"id": ident})
+                        elif "correct" in t or "errat" in t:
+                            r["relation"].setdefault("correction-of", []).append({"id": ident})
     r["assertion"] = it.get("assertion") if isinstance(it.get("assertion"), list) else []
     index_candidates = [
         ("firstIndexDate", it.get("firstIndexDate")),
@@ -578,6 +498,7 @@ def extract_europepmc_item(it, source, tz):
     ]
     _set_dates(r, it, tz, index_candidates, published_candidates)
     return r
+
 
 def extract_arxiv_item(it, source, tz):
     r = _new_rec(source)
@@ -656,215 +577,56 @@ def _looks_arxiv_item(first):
     return False
 
 
-def _looks_like_record_dict(d):
-    if not isinstance(d, dict):
-        return False
-    for k in ("DOI", "doi", "title", "article_title", "articleTitle", "arxiv_id", "arxiv", "arXiv", "pmid", "pmcid"):
-        if d.get(k) not in (None, "", []):
-            return True
-    for k in ("id", "ID"):
-        v = _s(d.get(k))
-        if v and (norm_arxiv(v) or any(x in d for x in ("published", "submitted", "updated", "indexed", "authors", "authorString"))):
-            return True
-    return False
-
-
-def _find_nested_record_list(obj, depth=0):
-    if depth > 4:
-        return None
-    if isinstance(obj, list):
-        if any(_looks_like_record_dict(x) for x in obj[:10]):
-            return obj
-        return None
-    if isinstance(obj, dict):
-        preferred = ("items", "records", "entries", "results", "papers", "works", "documents", "data", "result", "payload", "hits")
-        for k in preferred:
-            v = obj.get(k)
-            if isinstance(v, (list, dict)):
-                found = _find_nested_record_list(v, depth + 1)
-                if found:
-                    return found
-        for v in obj.values():
-            if isinstance(v, (list, dict)):
-                found = _find_nested_record_list(v, depth + 1)
-                if found:
-                    return found
-    return None
-
-
-def _extract_record_list(lst, source, tz, role=None, force_generic=False):
-    if not isinstance(lst, list) or not lst:
-        return []
-    dicts = [x for x in lst if isinstance(x, dict)]
-    if not dicts:
-        return []
-    if force_generic:
-        return [extract_generic_item(it, source, tz) for it in dicts]
-    first = dicts[0]
-    role_low = (role or "").lower()
-    if role_low.startswith("crossref") or (("DOI" in first) and ("deposited" in first or "container-title" in first or "relation" in first)):
-        return [extract_crossref_with_dates(it, source, tz) for it in dicts]
-    if _looks_arxiv_item(first):
-        return [extract_arxiv_item(it, source, tz) for it in dicts]
-    if (first.get("firstIndexDate") and ("doi" in first or "pmid" in first)) or ("authorString" in first and ("pubType" in first or "pubYear" in first)):
-        return [extract_europepmc_item(it, source, tz) for it in dicts]
-    return [extract_generic_item(it, source, tz) for it in dicts]
-
-
-def dispatch_json_ex(data, source, tz, role=None):
-    """Return (records, graph_edges_or_none, mode); mode is diagnostic."""
+def dispatch_json(data, source, tz, role=None):
+    """Return (records, graph_edges, workflows_if_inline)."""
     if isinstance(data, list):
-        if not data:
-            return [], None, "empty"
-        recs = _extract_record_list(data, source, tz, role=role)
-        return recs, None, ("list" if recs else "unrecognized")
+        if data and all(isinstance(x, dict) for x in data):
+            first = data[0]
+            if _looks_arxiv_item(first):
+                return [extract_arxiv_item(it, source, tz) for it in data], None
+            if "DOI" in first or "title" in first:
+                if "DOI" in first and ("container-title" in first or "deposited" in first or "relation" in first):
+                    return [extract_crossref_with_dates(it, source, tz) for it in data], None
+                return [extract_generic_item(it, source, tz) for it in data], None
+        return [], None
     if not isinstance(data, dict):
-        return [], None, "unrecognized"
-    if not data:
-        return [], None, "empty"
+        return [], None
 
     # Graph / workflow shapes are handled by the caller before dispatch.
     if isinstance(data.get("message"), dict) and isinstance(data["message"].get("items"), list):
-        recs = [extract_crossref_with_dates(it, source, tz) for it in data["message"]["items"] if isinstance(it, dict)]
-        return recs, None, "wrapped"
+        return [extract_crossref_with_dates(it, source, tz) for it in data["message"]["items"] if isinstance(it, dict)], None
     if isinstance(data.get("resultList"), dict) and isinstance(data["resultList"].get("result"), list):
-        recs = [extract_europepmc_item(it, source, tz) for it in data["resultList"]["result"] if isinstance(it, dict)]
-        return recs, None, "wrapped"
+        return [extract_europepmc_item(it, source, tz) for it in data["resultList"]["result"] if isinstance(it, dict)], None
     if isinstance(data.get("hits"), dict) and isinstance(data["hits"].get("hits"), list):
         items = []
         for h in data["hits"]["hits"]:
             if isinstance(h, dict):
                 src = h.get("_source") if isinstance(h.get("_source"), dict) else h
                 items.append(extract_generic_item(src, source, tz))
-        return items, None, "wrapped"
+        return items, None
 
     for key in ("items", "records", "entries", "results", "papers", "works", "documents", "data"):
         lst = data.get(key)
         if isinstance(lst, list):
             if not lst:
-                return [], None, "empty"
-            recs = _extract_record_list(lst, source, tz, role=role)
-            return recs, None, ("wrapped" if recs else "unrecognized")
+                return [], None
+            first = next((x for x in lst if isinstance(x, dict)), None)
+            if first is None:
+                return [], None
+            if role == "crossref" or ("DOI" in first and ("deposited" in first or "container-title" in first or "relation" in first)):
+                return [extract_crossref_with_dates(it, source, tz) for it in lst if isinstance(it, dict)], None
+            if _looks_arxiv_item(first):
+                return [extract_arxiv_item(it, source, tz) for it in lst if isinstance(it, dict)], None
+            if "resultList" in data or (first.get("firstIndexDate") and "doi" in first):
+                return [extract_europepmc_item(it, source, tz) for it in lst if isinstance(it, dict)], None
+            return [extract_generic_item(it, source, tz) for it in lst if isinstance(it, dict)], None
 
     # Single record object.
-    if any(k in data for k in ("DOI", "doi", "title")) and not any(k in data for k in ("queries", "workflows", "quality_workflow")):
+    if any(k in data for k in ("DOI", "doi", "title")) and not any(k in data for k in ("queries", "workflows")):
         if "DOI" in data and ("deposited" in data or "container-title" in data):
-            return [extract_crossref_with_dates(data, source, tz)], None, "single"
-        return [extract_generic_item(data, source, tz)], None, "single"
-
-    # Unknown wrapper (possible source schema change): look one or more levels
-    # down for a list of record-shaped objects, and flag the mode as unwrapped.
-    nested = _find_nested_record_list(data)
-    if nested is not None:
-        recs = _extract_record_list(nested, source, tz, role=role)
-        if recs:
-            return recs, None, "unwrapped"
-    return [], None, "unrecognized"
-
-
-def dispatch_json(data, source, tz, role=None):
-    """Backward-compatible wrapper: return (records, graph_edges)."""
-    recs, edges, _mode = dispatch_json_ex(data, source, tz, role=role)
-    return recs, edges
-
-
-def detect_error_payload(data):
-    """Recognize a source-level error payload (HTTP/rate-limit/timeout/auth).
-
-    Returns None for valid records/containers or honest empty payloads so the
-    caller can distinguish an empty result from a failed source response.
-    """
-    if not isinstance(data, dict):
-        return None
-    status_val = data.get("status")
-    if status_val is None:
-        for k in ("status_code", "statusCode", "http_status", "httpStatus"):
-            if data.get(k) is not None:
-                status_val = data.get(k)
-                break
-    code_val = data.get("code") if data.get("code") is not None else data.get("error_code")
-    http_status = None
-    for v in (status_val, code_val):
-        if isinstance(v, int) and 100 <= v <= 599:
-            http_status = v
-            break
-        if isinstance(v, str) and v.strip().isdigit() and len(v.strip()) == 3:
-            iv = int(v.strip())
-            if 100 <= iv <= 599:
-                http_status = iv
-                break
-    err_obj = data.get("error")
-    errs_val = data.get("errors") if isinstance(data.get("errors"), list) and data.get("errors") else None
-    fault = data.get("fault") if data.get("fault") is not None else data.get("exception")
-    msg = _s(data.get("message") or data.get("detail") or data.get("detailMessage") or data.get("reason") or data.get("description"))
-    if isinstance(err_obj, dict):
-        msg = _s(err_obj.get("message") or err_obj.get("detail") or err_obj.get("type") or err_obj.get("reason")) or msg
-    elif isinstance(err_obj, str):
-        msg = _s(err_obj) or msg
-    elif isinstance(errs_val, list):
-        first = errs_val[0]
-        msg = _s(first.get("message") if isinstance(first, dict) else first) or msg
-    err_text = " ".join(
-        str(x) for x in (
-            status_val, code_val, msg,
-            err_obj if isinstance(err_obj, (str, dict)) else "",
-            fault if isinstance(fault, (str, dict)) else "",
-        ) if x is not None
-    ).lower()
-    status_str = status_val.strip().lower() if isinstance(status_val, str) else ""
-    is_ok_status = status_str in ("ok", "success", "succeeded", "200")
-    ok_flag = data.get("ok")
-    has_success_container = any(
-        isinstance(data.get(k), (list, dict))
-        for k in ("message", "resultList", "hits", "items", "records", "entries", "results", "papers", "works", "documents", "data", "payload")
-    )
-    err_status = status_str in (
-        "error", "failed", "fail", "rate_limited", "too_many_requests",
-        "unauthorized", "forbidden", "timeout", "service_unavailable",
-    )
-    is_err = (
-        ok_flag is False
-        or (isinstance(err_obj, (dict, str)) and bool(err_obj))
-        or bool(errs_val)
-        or (isinstance(fault, (dict, str)) and bool(fault))
-        or (isinstance(http_status, int) and http_status >= 400)
-        or err_status
-    )
-    if not is_err:
-        if isinstance(data.get("message"), str) and not has_success_container and re.search(
-            r"rate\s*limit|too many requests|timeout|timed out|quota|unauthorized|forbidden|error", (msg or "").lower()
-        ):
-            is_err = True
-        else:
-            return None
-    if is_ok_status and not (ok_flag is False or err_obj or errs_val or (isinstance(http_status, int) and http_status >= 400)):
-        return None
-    if has_success_container and not (
-        ok_flag is False or err_obj or errs_val or fault
-        or (isinstance(http_status, int) and http_status >= 400) or err_status
-    ):
-        return None
-    text = err_text
-    if http_status == 429 or "rate limit" in text or "rate_limited" in text or "too many requests" in text or "quota" in text or "throttl" in text:
-        kind, retryable = "rate_limit", True
-    elif "timeout" in text or "timed out" in text or http_status in (408, 504):
-        kind, retryable = "timeout", True
-    elif http_status in (401, 403) or "unauthorized" in text or "forbidden" in text or "api key" in text or "credential" in text or "access denied" in text:
-        kind, retryable = "auth", False
-    elif isinstance(http_status, int) and http_status >= 500:
-        kind, retryable = "server_error", True
-    else:
-        kind, retryable = "source_error", False
-    retry_after = data.get("retry_after") or data.get("retryAfter")
-    if isinstance(retry_after, dict):
-        retry_after = retry_after.get("seconds") or retry_after.get("value")
-    return {
-        "kind": kind,
-        "message": msg or status_str or "source returned an error payload",
-        "http_status": http_status,
-        "retryable": retryable,
-        "retry_after": retry_after,
-    }
+            return [extract_crossref_with_dates(data, source, tz)], None
+        return [extract_generic_item(data, source, tz)], None
+    return [], None
 
 
 def parse_jsonl_text(text, source, tz):
@@ -910,72 +672,32 @@ def parse_csv_text(text, source, tz):
 
 
 def load_source_file(path, indir, source, tz, role=None):
-    """Load one current-window source; return (records, fmt, meta).
-
-    Raises ValueError on malformed JSON/JSONL/CSV instead of silently treating a
-    parse failure as an empty source. meta['error'] carries a detected
-    source-level error payload (rate limit/timeout/auth/schema), which the main
-    pipeline reports in status.errors/retry_plan/uncertainty.
-    """
     p = Path(path)
     if not p.is_absolute():
         p = indir / path
     raw = p.read_text(encoding="utf-8-sig")
     suffix = p.suffix.lower()
     stripped = raw.lstrip()
-    meta = {"format": "json", "error": None, "mode": None, "unrecognized": False}
-    if suffix in (".jsonl", ".ndjson"):
+    if suffix in (".jsonl", ".ndjson") or (suffix not in (".json",) and stripped and not stripped.startswith(("{", "["))):
+        # try line-delimited JSON first
         try:
-            recs = parse_jsonl_text(raw, source, tz)
-        except Exception as e:  # noqa: BLE001
-            raise ValueError(f"invalid JSONL: {e}") from e
-        meta["format"] = "jsonl"
-        return recs, "jsonl", meta
-    if suffix in (".csv", ".tsv"):
-        try:
-            recs = parse_csv_text(raw, source, tz)
-        except Exception as e:  # noqa: BLE001
-            raise ValueError(f"invalid CSV/TSV: {e}") from e
-        meta["format"] = "csv"
-        return recs, "csv", meta
-    if not stripped:
-        meta["format"] = "empty"
-        return [], "empty", meta
-    if suffix == ".json" or stripped.startswith(("{", "[")):
-        try:
-            data = json.loads(raw)
-        except Exception as e:  # noqa: BLE001
-            if suffix == ".json":
-                raise ValueError(f"invalid JSON: {e}") from e
-            try:
-                recs = parse_jsonl_text(raw, source, tz)
-                meta["format"] = "jsonl"
-                return recs, "jsonl", meta
-            except Exception as e2:  # noqa: BLE001
-                raise ValueError(f"invalid JSON/JSONL: {e}; {e2}") from e2
-        err = detect_error_payload(data)
-        if err:
-            meta["error"] = err
-            meta["format"] = "error:" + str(err.get("kind"))
-            return [], meta["format"], meta
-        recs, _edges, mode = dispatch_json_ex(data, source, tz, role=role)
-        meta["mode"] = mode
-        if mode == "unrecognized":
-            meta["unrecognized"] = True
-        return recs, "json", meta
-    try:
-        recs = parse_jsonl_text(raw, source, tz)
-        meta["format"] = "jsonl"
-        return recs, "jsonl", meta
-    except Exception as e:  # noqa: BLE001
-        try:
-            recs = parse_csv_text(raw, source, tz)
-            if recs:
-                meta["format"] = "csv"
-                return recs, "csv", meta
+            return parse_jsonl_text(raw, source, tz), "jsonl"
         except Exception:
             pass
-        raise ValueError(f"unrecognized source format (not JSON/JSONL/CSV): {e}") from e
+    if suffix in (".csv", ".tsv"):
+        return parse_csv_text(raw, source, tz), "csv"
+    try:
+        data = json.loads(raw)
+    except Exception:
+        # last resorts: JSONL, then CSV
+        try:
+            return parse_jsonl_text(raw, source, tz), "jsonl"
+        except Exception:
+            return parse_csv_text(raw, source, tz), "csv"
+    recs, _ = dispatch_json(data, source, tz, role=role)
+    if not recs and suffix not in (".json",):
+        pass
+    return recs, "json"
 
 
 # --------------------------------------------------------------------------
@@ -1150,13 +872,13 @@ def has_retraction(recs):
     return False
 
 
-def retraction_target(recs, resolver=None):
+def retraction_target(recs):
     for r in recs:
         rel = r.get("relation") or {}
         for ktype in (
             "retraction-of", "is-retraction-of", "retracts", "correction-of",
             "is-correction-of", "erratum-of", "is-erratum-of",
-            "expression-of-concern-for", "expression-of-concern", "removes",
+            "expression-of-concern-for", "removes",
         ):
             ids = rel.get(ktype)
             if ids:
@@ -1166,21 +888,17 @@ def retraction_target(recs, resolver=None):
                     d = norm_doi(tgt)
                     if d:
                         return d
-                    if resolver is not None:
-                        resolved = resolver(tgt)
-                        if resolved:
-                            return resolved
     return None
 
 
-def relation_targets(rel, ktype, resolver=None):
+def relation_targets(rel, ktype):
     ids = rel.get(ktype)
     out = []
     if ids:
         ids = ids if isinstance(ids, list) else [ids]
         for x in ids:
             tgt = x.get("id") if isinstance(x, dict) else x
-            k = resolver(tgt) if resolver is not None else norm_key(tgt)
+            k = norm_key(tgt)
             if k:
                 out.append(k)
     return out
@@ -1236,149 +954,6 @@ def pick_canonical(keys):
     return sorted(keys)[0] if keys else None
 
 
-def contract_field_names(output_contract):
-    """Extract declared top-level field names from list / dict / JSON-Schema forms."""
-    names = []
-
-    def add_name(x):
-        if isinstance(x, str) and x.strip():
-            names.append(x.strip())
-        elif isinstance(x, dict):
-            for f in ("name", "key", "field", "id"):
-                v = x.get(f)
-                if isinstance(v, str) and v.strip():
-                    names.append(v.strip())
-                    return
-
-    if isinstance(output_contract, list):
-        for x in output_contract:
-            add_name(x)
-    elif isinstance(output_contract, dict):
-        used = False
-        if isinstance(output_contract.get("fields"), list):
-            used = True
-            for x in output_contract["fields"]:
-                add_name(x)
-        if isinstance(output_contract.get("properties"), dict):
-            used = True
-            for x in output_contract["properties"].keys():
-                add_name(x)
-        if isinstance(output_contract.get("required"), list):
-            used = True
-            for x in output_contract["required"]:
-                add_name(x)
-        if not used:
-            for x in output_contract.keys():
-                add_name(x)
-    out, seen = [], set()
-    for k in names:
-        if k not in seen:
-            seen.add(k)
-            out.append(k)
-    return out
-
-
-def _norm_contract_name(k):
-    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "_", str(k).strip().lower()).strip("_")
-
-
-_CONTRACT_SOURCE_ALIASES = {
-    # canonical 13+1 fields and common synonyms (ASCII + Chinese)
-    "case_id": "case_id", "caseid": "case_id", "case": "case_id",
-    "案例编号": "case_id", "案例id": "case_id",
-    "subscription": "subscription", "subscription_config": "subscription",
-    "subscriptionconfig": "subscription", "订阅配置": "subscription", "订阅": "subscription",
-    "queries": "queries", "query_log": "queries", "querylog": "queries",
-    "query_plan": "queries", "查询": "queries", "查询式": "queries", "查询记录": "queries",
-    "iterations": "iterations", "iteration_log": "iterations",
-    "iterationlog": "iterations", "迭代": "iterations", "轮次": "iterations", "迭代记录": "iterations",
-    "results": "results", "search_results": "results", "searchresults": "results",
-    "items": "results", "candidates": "results", "findings": "results",
-    "检索结果": "results", "候选集": "results", "结果": "results",
-    "excluded": "excluded", "excluded_items": "excluded", "out_of_window": "excluded",
-    "outofwindow": "excluded", "out_of_scope": "excluded",
-    "窗外": "excluded", "窗外记录": "excluded", "遗漏": "excluded", "遗漏说明": "excluded",
-    "reference_graph": "reference_graph", "referencegraph": "reference_graph",
-    "graph": "reference_graph", "引用图": "reference_graph",
-    "reminders": "reminders", "notifications": "reminders", "提醒": "reminders",
-    "quality_checks": "quality_checks", "qualitychecks": "quality_checks",
-    "checks": "quality_checks", "self_checks": "quality_checks",
-    "自检": "quality_checks", "自查": "quality_checks",
-    "evidence": "evidence", "evidence_records": "evidence", "evidencerecords": "evidence",
-    "provenance": "evidence", "证据": "evidence", "证据记录": "evidence",
-    "status": "status", "status_note": "status", "statusnote": "status",
-    "状态": "status", "状态说明": "status", "运行状态": "status",
-    "uncertainty": "uncertainty", "uncertainties": "uncertainty", "不确定性": "uncertainty",
-    "change_record": "change_record", "changerecord": "change_record",
-    "changes": "change_record", "diff": "change_record",
-    "变更记录": "change_record", "变更": "change_record",
-    "screening": "screening", "ranking": "screening", "ranking_basis": "screening",
-    "排序筛选依据": "screening", "排序_筛选依据": "screening", "排序与筛选依据": "screening",
-    "筛选依据": "screening", "排序依据": "screening",
-}
-
-_CONTRACT_FILTER_ALIASES = {
-    "new": "new", "new_items": "new", "newitems": "new", "新增": "new", "新增清单": "new",
-    "version_update": "version_update", "version_updates": "version_update",
-    "versionupdates": "version_update", "更新": "version_update", "版本更新": "version_update",
-    "correction_or_retraction": "correction_or_retraction",
-    "corrections_or_retractions": "correction_or_retraction",
-    "retractions": "correction_or_retraction", "retraction": "correction_or_retraction",
-    "corrections": "correction_or_retraction", "撤稿": "correction_or_retraction",
-    "更正": "correction_or_retraction", "撤稿更正": "correction_or_retraction",
-    "previously_seen": "previously_seen", "previouslyseen": "previously_seen",
-    "已见": "previously_seen", "已见记录": "previously_seen",
-    "uncertain": "uncertain", "不确定": "uncertain", "不确定记录": "uncertain",
-}
-
-
-def contract_value_for(k, result):
-    """Return (found, value) for a declared contract field not already present."""
-    if k in result:
-        return True, result[k]
-    nk = _norm_contract_name(k)
-    if nk in _CONTRACT_FILTER_ALIASES:
-        cls = _CONTRACT_FILTER_ALIASES[nk]
-        return True, [r for r in (result.get("results") or []) if r.get("classification") == cls]
-    if nk in _CONTRACT_SOURCE_ALIASES:
-        src = _CONTRACT_SOURCE_ALIASES[nk]
-        if src in result:
-            return True, result[src]
-    # direct match after normalization against existing keys
-    for ek in result.keys():
-        if _norm_contract_name(ek) == nk:
-            return True, result[ek]
-    return False, None
-
-
-def query_terms(text):
-    s = unicodedata.normalize("NFKC", str(text or "")).casefold()
-    s = re.sub(r"\[[^\]]*\]", " ", s)
-    s = re.sub(r"\b(?:and|or|not|indexed)\b", " ", s)
-    out, seen = [], set()
-    for tok in re.findall(r"[a-z0-9][a-z0-9\-]+", s):
-        tok = tok.strip("-")
-        if len(tok) < 3 or tok in QUERY_STOPWORDS or tok.isdigit():
-            continue
-        if tok in seen:
-            continue
-        seen.add(tok)
-        out.append(tok)
-    return out
-
-
-def term_overlap(title, journal, terms):
-    blob = norm_title(((title or "") + " " + (journal or "")).strip())
-    if not blob:
-        return []
-    matched = []
-    for t in terms:
-        nt = norm_title(t)
-        if nt and nt in blob:
-            matched.append(t)
-    return matched
-
-
 def main(argv):
     if len(argv) != 3:
         print("usage: track.py <input_dir> <output_dir>", file=sys.stderr)
@@ -1426,14 +1001,20 @@ def main(argv):
     output_contract = case.get("output_contract")
     prior_snapshot_id = _s(case.get("prior_snapshot_id"))
 
-    canonical_keys = [
-        "case_id", "subscription", "queries", "iterations", "results", "excluded",
-        "reference_graph", "reminders", "quality_checks", "evidence", "status",
-        "uncertainty", "change_record", "screening",
-    ]
-    contract_keys = contract_field_names(output_contract)
+    canonical_keys = ["case_id", "subscription", "results", "evidence",
+                      "status", "uncertainty", "change_record"]
+    contract_keys = None
+    if isinstance(output_contract, list):
+        contract_keys = [str(k) for k in output_contract if isinstance(k, str) and k.strip()]
+    elif isinstance(output_contract, dict):
+        if isinstance(output_contract.get("fields"), list):
+            contract_keys = [str(k) for k in output_contract["fields"] if isinstance(k, str)]
+        elif isinstance(output_contract.get("required"), list):
+            contract_keys = [str(k) for k in output_contract["required"] if isinstance(k, str)]
+        elif output_contract:
+            contract_keys = [str(k) for k in output_contract.keys()]
     if not contract_keys:
-        contract_keys = list(canonical_keys)
+        contract_keys = canonical_keys
 
     # ---- contract-first skeleton so the grader always finds a valid file ----
     skeleton = {}
@@ -1501,25 +1082,6 @@ def main(argv):
     graph_edges_input = []
     graph_source_names = []
     raw_json_blobs = {}
-    source_formats = {}
-    retry_plan = []
-    source_errors = []
-    unrecognized_sources = []
-    source_uncertainty = []
-
-    def add_retry(source, kind, retryable, action, http_status=None, retry_after=None, message=None):
-        item = {
-            "source": source,
-            "kind": kind,
-            "retryable": bool(retryable),
-            "attempts": [{"attempt": 1, "result": kind, "message": message}],
-            "action": action,
-        }
-        if http_status is not None:
-            item["http_status"] = http_status
-        if retry_after is not None:
-            item["retry_after"] = retry_after
-        retry_plan.append(item)
 
     workflow_inline = case.get("workflows") if isinstance(case.get("workflows"), dict) else None
 
@@ -1538,34 +1100,13 @@ def main(argv):
                 p = indir / str(path)
             raw_text = p.read_text(encoding="utf-8-sig")
         except Exception as e:  # noqa: BLE001
-            msg = f"cannot read source {name} ({path}): {e}"
-            record_error(msg)
-            source_formats[name] = "error:read"
-            add_retry(name, "read_or_parse_error", False,
-                      "verify the source path, permissions and encoding, then rerun; partial results are preserved and no records are fabricated",
-                      message=str(e))
-            source_uncertainty.append({
-                "stable_key": None,
-                "record": f"source {name} ({path})",
-                "issue": f"source could not be read: {e}",
-                "handling": "reported in status.errors/retry_plan; no records derived from this source",
-            })
+            record_error(f"cannot read source {name} ({path}): {e}")
             continue
         if role == "reference_graph" or role == "prior_snapshot":
             try:
                 blob = json.loads(raw_text)
             except Exception as e:  # noqa: BLE001
-                msg = f"cannot parse {name} ({path}) as JSON: {e}"
-                record_error(msg)
-                add_retry(name, "read_or_parse_error", False,
-                          "verify the snapshot/graph file is valid JSON and rerun; classification falls back to available sources only",
-                          message=str(e))
-                source_uncertainty.append({
-                    "stable_key": None,
-                    "record": f"source {name} ({path})",
-                    "issue": f"{role} file could not be parsed: {e}",
-                    "handling": "reported in status.errors/retry_plan; no prior/graph facts invented",
-                })
+                record_error(f"cannot parse {name} ({path}) as JSON: {e}")
                 continue
             if role == "reference_graph":
                 graph_source_names.append(name)
@@ -1580,49 +1121,10 @@ def main(argv):
                     prior_watermark = wm
             continue
         # current_window (JSON / JSONL / CSV)
-        meta = {}
         try:
-            recs, fmt, meta = load_source_file(path, indir, name, tz, role=name)
+            recs, fmt = load_source_file(path, indir, name, tz, role=name)
         except Exception as e:  # noqa: BLE001
-            msg = f"cannot read or parse source {name} ({path}): {e}"
-            record_error(msg)
-            source_formats[name] = "error:parse"
-            add_retry(name, "read_or_parse_error", False,
-                      "check the source file format/encoding and rerun; do not treat a parse failure as an empty source",
-                      message=str(e))
-            source_uncertainty.append({
-                "stable_key": None,
-                "record": f"source {name} ({path})",
-                "issue": f"source could not be loaded/parsed: {e}",
-                "handling": "reported in status.errors/retry_plan; no records fabricated; partial result retained",
-            })
-            continue
-        if meta.get("error"):
-            info = meta["error"]
-            source_errors.append({
-                "source": name,
-                "path": str(path),
-                "kind": info.get("kind"),
-                "message": info.get("message"),
-                "http_status": info.get("http_status"),
-                "retryable": bool(info.get("retryable")),
-                "retry_after": info.get("retry_after"),
-            })
-            msg = f"source {name} ({path}) returned an error payload [{info.get('kind')}]: {info.get('message')}"
-            record_error(msg)
-            source_formats[name] = meta.get("format") or ("error:" + str(info.get("kind")))
-            if info.get("retryable"):
-                action = "transient source error; keep the partial result, refresh/re-run with bounded backoff after the rate limit/timeout clears; never substitute fabricated records"
-            else:
-                action = "non-retryable without fixing credentials/schema/payload; inspect the source error, refresh the snapshot and re-run; report partial result and never fabricate records"
-            add_retry(name, str(info.get("kind")), bool(info.get("retryable")), action,
-                      info.get("http_status"), info.get("retry_after"), info.get("message"))
-            source_uncertainty.append({
-                "stable_key": None,
-                "record": f"source {name} ({path})",
-                "issue": f"source error payload ({info.get('kind')}): {info.get('message')}",
-                "handling": "reported in status.errors/retry_plan; no records derived from this source",
-            })
+            record_error(f"cannot read source {name} ({path}): {e}")
             continue
         if recs is None:
             recs = []
@@ -1645,24 +1147,7 @@ def main(argv):
                 if workflow_inline is None:
                     workflow_inline = blob
                 continue
-            if meta.get("unrecognized"):
-                unrecognized_sources.append(name)
-                source_formats[name] = "unrecognized"
-                warnings.append(f"source {name} ({path}) has an unrecognized non-empty shape (possible schema change); no records derived")
-                source_uncertainty.append({
-                    "stable_key": None,
-                    "record": f"source {name} ({path})",
-                    "issue": "unrecognized source shape (possible schema change); zero records derived",
-                    "handling": "warned in status/uncertainty; no records fabricated",
-                })
-            else:
-                source_formats[name] = "empty"
-        else:
-            if meta.get("mode") == "unwrapped":
-                source_formats[name] = "loaded-unwrapped"
-                warnings.append(f"source {name} had an unrecognized wrapper shape; records were recovered from a nested list (verify the source schema)")
-            else:
-                source_formats[name] = "loaded"
+            # empty list / empty file: genuine empty source, still record it
         current += recs
         current_source_names.append(name)
         raw_json_blobs[name] = recs
@@ -1698,42 +1183,6 @@ def main(argv):
     for k in prior_by_key:
         uf.add(k)
 
-    # Alternate identifier map (PMID/PMCID -> stable key) so EuropePMC
-    # commentCorrection/retraction links that cite a PMID/PMCID still resolve
-    # to the DOI/arXiv/title entity instead of creating a phantom alias key.
-    alt_id_map = {}
-    for rec in list(prior_records) + list(current):
-        k, _ = key_for(rec)
-        if not k:
-            continue
-        for field in ("pmid", "pmcid"):
-            v = _s(rec.get(field))
-            if v:
-                alt_id_map.setdefault(v.lower(), k)
-    known_keys = set(all_keys) | set(prior_by_key.keys())
-
-    def resolve_ref_key(val):
-        if val is None:
-            return None
-        if isinstance(val, dict):
-            val = val.get("id") or val.get("doi") or val.get("DOI") or val.get("target")
-        d = norm_doi(val)
-        if d:
-            return d
-        a = norm_arxiv(val)
-        if a:
-            return a
-        s = _s(val)
-        if not s:
-            return None
-        low = s.lower()
-        if low in alt_id_map:
-            return alt_id_map[low]
-        k = norm_key(s)
-        if k in known_keys:
-            return k
-        return None
-
     def add_equiv(a, b):
         if not a or not b or a == b:
             return
@@ -1751,7 +1200,7 @@ def main(argv):
             continue
         rel = rec.get("relation") or {}
         for ktype in MERGE_REL_TYPES:
-            for tgt in relation_targets(rel, ktype, resolver=resolve_ref_key):
+            for tgt in relation_targets(rel, ktype):
                 add_equiv(k, tgt)
 
     # ---- canonical entity grouping ----
@@ -1908,7 +1357,7 @@ def main(argv):
         title_changed = bool(delta.get("title"))
 
         notice = has_retraction(recs) or event_violation(recs)
-        target = retraction_target(recs, resolver=resolve_ref_key) if notice else None
+        target = retraction_target(recs) if notice else None
 
         if notice:
             cls = "correction_or_retraction"
@@ -2031,58 +1480,6 @@ def main(argv):
     # deterministic ordering: declared/index date then stable key
     results.sort(key=lambda x: (x.get("index_date") or "9999-99-99", x.get("stable_key") or "\uffff"))
     excluded.sort(key=lambda x: (x.get("index_date") or "9999-99-99", x.get("stable_key") or "\uffff"))
-
-    # ---- transparent screening / ranking / omissions ----
-    screening_terms = query_terms(query or research_question)
-    for r in results:
-        matched = term_overlap(r.get("title"), r.get("journal"), screening_terms)
-        r["screening"] = {
-            "query_terms_matched": matched,
-            "query_term_overlap": len(matched),
-            "screened_in": True,
-            "basis": "in-window entity from organizer-provided sources; query-term overlap is recorded evidence only and is not used to exclude records or assert scientific relevance",
-        }
-    ranking_inputs = sorted(
-        results,
-        key=lambda r: (
-            CLASS_PRIORITY.get(r.get("classification"), 9),
-            -len((r.get("screening") or {}).get("query_terms_matched") or []),
-            r.get("index_date") or "9999-99-99",
-            r.get("stable_key") or "\uffff",
-        ),
-    )
-    screening_candidates = []
-    for rank_no, r in enumerate(ranking_inputs, 1):
-        r["screening"]["rank"] = rank_no
-        screening_candidates.append({
-            "rank": rank_no,
-            "stable_key": r.get("stable_key"),
-            "classification": r.get("classification"),
-            "query_terms_matched": r["screening"]["query_terms_matched"],
-            "query_term_overlap": r["screening"]["query_term_overlap"],
-            "included": True,
-            "index_date": r.get("index_date"),
-            "delayed_index": bool(r.get("delayed_index")),
-            "reason": r.get("evidence"),
-        })
-    screening_summary = {
-        "method": "deterministic half-open window + prior-snapshot diff with source-bound identifiers; query-term overlap is transparent screening evidence, not a scientific relevance verdict or an exclusion rule",
-        "query_terms": screening_terms,
-        "ranking_basis": "classification priority (correction_or_retraction, version_update, new, previously_seen, uncertain), then query-term overlap desc, then index_date asc, then stable_key",
-        "candidates": screening_candidates,
-        "omissions": {
-            "out_of_window": [
-                {"stable_key": e.get("stable_key"), "title": e.get("title"), "reason": e.get("reason")}
-                for e in excluded
-            ],
-            "uncertain": [
-                {"stable_key": r.get("stable_key"), "title": r.get("title"), "issue": r.get("uncertainty_note") or "undecidable"}
-                for r in results if r.get("classification") == "uncertain"
-            ],
-            "not_covered": "no live remote coverage; only organizer-provided sources were used",
-            "source_errors": list(source_errors),
-        },
-    }
 
     # ---- reminders (idempotent; suppressed classes never get one) ----
     for r in results:
@@ -2227,7 +1624,7 @@ def main(argv):
             continue
         rel = rec.get("relation") or {}
         for ktype in sorted(MERGE_REL_TYPES | VERSION_REL_TYPES | RETRACTION_REL_TYPES):
-            for tgt in relation_targets(rel, ktype, resolver=resolve_ref_key):
+            for tgt in relation_targets(rel, ktype):
                 if tgt == k:
                     continue
                 fk = canonical_of(k)
@@ -2367,14 +1764,9 @@ def main(argv):
             "warnings": status_warnings,
             "errors": errors,
             "counts": counts,
-            "source_formats": source_formats or {name: "loaded" for name in current_source_names},
-            "source_errors": list(source_errors),
-            "retry_plan": list(retry_plan),
-            "unrecognized_sources": list(unrecognized_sources),
+            "source_formats": {name: "loaded" for name in current_source_names},
         },
-        "retry_plan": list(retry_plan),
-        "screening": screening_summary,
-        "uncertainty": uncertainty + list(source_uncertainty),
+        "uncertainty": uncertainty,
         "change_record": {
             "prior_snapshot_id": prior_snapshot_id,
             "prior_watermark": iso_datetime_local(prior_watermark, tz) if prior_watermark is not None else None,
@@ -2393,16 +1785,11 @@ def main(argv):
         },
     }
 
-    # contract coverage: fill every declared output_contract key (alias names map to
-    # the real derived field); honest null + warning only if truly underivable
+    # contract coverage: fill every declared output_contract key; honest null + warning if not derivable
     for k in contract_keys:
         if k not in result:
-            found, value = contract_value_for(k, result)
-            if found:
-                result[k] = value
-            else:
-                result[k] = None
-                result["status"]["warnings"].append(f"output_contract field '{k}' not derivable from the provided case; set to null (honest)")
+            result[k] = None
+            result["status"]["warnings"].append(f"output_contract field '{k}' not derivable from the provided case; set to null (honest)")
 
     out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 

@@ -52,10 +52,3 @@
 - `uncertain`：日期缺失/null、元数据冲突、等价关系无法判定。
 
 > 反例（已实测触发）：prior 里有 `10.1000/prior.2`，当前窗口同 DOI 再入库且标题从 `Prior Paper Beta` 变为 `Prior Paper Beta: A Subtitle`、无任何 version/relation 信号 → 应判 `previously_seen`（元数据变更备注在 evidence），**不是** `version_update`。仅凭「标题变化 + 新 index 日期」判版本更新是错的。
-
-## v5 关系边补充
-
-- Crossref 顶层 `update-to`（列表或对象，元素类型含 retract/correct/erratum/concern/remove/update）映射到对应关系边：撤稿→`retraction-of`、更正/勘误→`correction-of`、关注/expression→`expression-of-concern-for`、移除→`removes`、其余→`update-to`。
-- EuropePMC `commentCorrectionList.commentCorrection`（单对象或数组）与 `pubTypeList`（字符串/数组/对象）均归一化；PMID/PMCID 目标经别名表解析到已存在的 DOI/arXiv 稳定键，避免产生幻影别名键。
-- 关系类型大小写/连字符归一后匹配（含 `is-retracted-by`、`has-retraction`、`is-corrected-by`、`has-correction`、`is-expression-of-concern-for`、`has-removal` 等别名）。
-- v6 起 `reference_graph` 关系边与 `retraction_target` 使用同一解析器（PMID/PMCID/别名 → 已存在的 DOI/arXiv 稳定键），不再输出未解析的裸 PMID 目标。
