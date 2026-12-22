@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """coverage_analysis.py -- deterministic retrieval-coverage & gap analysis engine.
 
-Skill: search-coverage-gap-matrix (version 0.2.0)
+Skill: search-coverage-gap-matrix (version 0.2.1)
 
 Given one case file (organizer-provided /input/case.json shape), this engine:
   1. freezes a de-duplicated, conflict-aware reference set (the coverage denominator);
@@ -36,7 +36,7 @@ import unicodedata
 import urllib.parse
 from collections import Counter
 
-SKILL_VERSION = "coverage-matrix-0.2.0"
+SKILL_VERSION = "coverage-matrix-0.2.2"
 MATCHING_RULES_VERSION = "matching-rules-2026-12-17"
 FUZZY_TITLE_THRESHOLD = 0.80
 FUZZY_ORDER_MIN = 0.25
@@ -150,6 +150,15 @@ CONTRACT_ALIASES = {
     "quality_workflow": "closed_loop_review",
     "review": "closed_loop_review",
     "quality_review": "closed_loop_review",
+    "review_queue": "closed_loop_review",
+    "manual_review": "closed_loop_review",
+    "adjudication_queue": "closed_loop_review",
+    "identity_conflicts": "identity_conflicts",
+    "identity_conflict": "identity_conflicts",
+    "identity_conflict_export": "identity_conflicts",
+    "conflict_export": "identity_conflicts",
+    "conflict_candidates": "identity_conflicts",
+    "conflict": "identity_conflicts",
     "reference_graph": "reference_graph",
     "citation_graph": "reference_graph",
     "graph": "reference_graph",
@@ -563,7 +572,46 @@ def _is_conflict_duplicate(a, b):
         and _years_compatible(a, b) and _authors_overlap(a, b)
 
 
+def _conflict_candidate(rec, side):
+    """Full provenance snapshot for one side of an identity conflict."""
+    if side == "reference":
+        return {
+            "side": "reference",
+            "record_id": rec.get("_id"),
+            "title": rec.get("title"),
+            "year": rec.get("_year"),
+            "doi": rec.get("_doi") or None,
+            "pmid": rec.get("_pmid") or None,
+            "authors": rec.get("_surnames") or [],
+            "source": rec.get("_source"),
+            "database": rec.get("_source"),
+            "query_id": None,
+        }
+    return {
+        "side": "retrieved",
+        "record_id": rec.get("_id"),
+        "title": rec.get("title"),
+        "year": rec.get("_year"),
+        "doi": rec.get("_doi") or None,
+        "pmid": rec.get("_pmid") or None,
+        "authors": rec.get("_surnames") or [],
+        "source": rec.get("_db"),
+        "database": rec.get("_db"),
+        "query_id": rec.get("_query"),
+    }
+
+
+def _conflict_entry(rec, conflict):
+    """Retrieved-side conflict candidate carrying identifiers and provenance."""
+    entry = _conflict_candidate(rec, "retrieved")
+    entry["conflict"] = conflict
+    return entry
+
+
 def _merge_ref_into(u, r):
+    if "_source_rows" not in u:
+        u["_source_rows"] = [dict(u)]
+    u["_source_rows"].append(dict(r))
     u.setdefault("_duplicate_records", []).append(r["_id"])
     if not u.get("title") and r.get("title"):
         u["title"] = r.get("title")
@@ -604,10 +652,17 @@ def build_reference_set(scopes):
         merged = False
         for u in unique:
             if _is_conflict_duplicate(u, r):
+                conf = _identifier_conflict(u, r)
+                cand_u = _conflict_candidate(u, "reference")
+                cand_u["conflict"] = conf
+                cand_r = _conflict_candidate(r, "reference")
+                cand_r["conflict"] = conf
                 conflicts.append({
                     "kept": u["_id"], "other": r["_id"],
                     "title": u.get("title"),
-                    "conflict": _identifier_conflict(u, r),
+                    "year": u.get("_year"),
+                    "conflict": conf,
+                    "candidates": [cand_u, cand_r],
                 })
                 continue
             if _same_work(u, r):
@@ -762,68 +817,305 @@ def build_clusters(scopes, queries):
 # --------------------------------------------------------------------------
 # query expression parsing and matching
 # --------------------------------------------------------------------------
-def _expr_patterns(text):
-    s = _unicode_prepare(text)
-    s = re.sub(r"[^a-z0-9*]+", " ", s)
-    toks = []
-    for t in s.split():
-        if t in STOPWORDS:
+def _search_tokens(text, pattern=False):
+    # Preserve explicit terms and phrase positions independently of title dedup.
+    return re.findall(r"[a-z0-9*]+" if pattern else r"[a-z0-9]+",
+                      _unicode_prepare(text or ""))
+
+
+_NEAR_SYNTAX_RE = re.compile(
+    r"((?:(?!(?:AND|OR|NOT)\b)[A-Za-z0-9_*]+\s+)+)NEAR/(\d+)", re.I)
+_EXPR_TOKEN_RE = re.compile(
+    r'\s*(?:'
+    r'(?P<lparen>\()|'
+    r'(?P<rparen>\))|'
+    r'(?P<phrase>"[^"]*")(?:\s*~\s*(?P<pdist>\d+))?|'
+    r'(?P<near>NEAR/(?P<ndist>\d+))|'
+    r'(?P<neg>-(?=[A-Za-z0-9_*]))|'
+    r'(?P<word>[A-Za-z0-9_*]+(?:-[A-Za-z0-9_*]+)*)|'
+    r'(?P<other>[^\s])'
+    r')', re.I)
+
+
+def _rewrite_near_syntax(text):
+    def repl(m):
+        words = [w for w in m.group(1).split()
+                 if w.upper() not in ("AND", "OR", "NOT")]
+        if not words:
+            return m.group(0)
+        return '"%s"~%s' % (" ".join(words), m.group(2))
+    return _NEAR_SYNTAX_RE.sub(repl, text)
+
+
+def _tokenize_expression(text):
+    text = _rewrite_near_syntax(str(text or ""))
+    tokens = []
+    pos = 0
+    while pos < len(text):
+        m = _EXPR_TOKEN_RE.match(text, pos)
+        if not m:
+            pos += 1
             continue
-        if "*" not in t and len(t) <= 2 and not any(ch.isdigit() for ch in t):
+        pos = m.end()
+        if m.group("lparen"):
+            tokens.append(("LPAREN", None))
+        elif m.group("rparen"):
+            tokens.append(("RPAREN", None))
+        elif m.group("phrase") is not None:
+            raw = m.group("phrase")[1:-1]
+            dist = int(m.group("pdist") or 0)
+            phrase = _search_tokens(raw)
+            if phrase:
+                tokens.append(("PHRASE", (phrase, dist)))
+        elif m.group("near") is not None:
+            # A NEAR/N not attached to two preceding terms has no operand.
             continue
-        toks.append(t)
-    return toks
+        elif m.group("neg"):
+            tokens.append(("NOT", None))
+        elif m.group("word"):
+            w = m.group("word")
+            up = w.upper()
+            if up in ("AND", "OR", "NOT"):
+                tokens.append((up, None))
+            else:
+                for p in _search_tokens(w, pattern=True):
+                    tokens.append(("TERM", p))
+        # other punctuation/characters are separators
+    return tokens
+
+
+def _parse_expression_tokens(tokens):
+    pos = [0]
+
+    def peek():
+        return tokens[pos[0]] if pos[0] < len(tokens) else ("EOF", None)
+
+    def consume():
+        tok = peek()
+        pos[0] += 1
+        return tok
+
+    def parse_unary():
+        kind, value = peek()
+        if kind == "NOT":
+            consume()
+            child = parse_unary()
+            if child is None:
+                return None
+            return {"type": "not", "child": child}
+        if kind == "LPAREN":
+            consume()
+            node = parse_or()
+            if peek()[0] == "RPAREN":
+                consume()
+            return node
+        if kind == "TERM":
+            consume()
+            return {"type": "term", "pattern": value}
+        if kind == "PHRASE":
+            consume()
+            phrase, dist = value
+            return {"type": "phrase", "phrase": list(phrase),
+                    "distance": dist}
+        if kind in ("AND", "OR", "RPAREN"):
+            consume()
+            return None
+        return None
+
+    def parse_and():
+        nodes = []
+        while True:
+            kind = peek()[0]
+            if kind in ("EOF", "RPAREN", "OR"):
+                break
+            if kind == "AND":
+                consume()
+                continue
+            node = parse_unary()
+            if node is not None:
+                nodes.append(node)
+        if not nodes:
+            return None
+        if len(nodes) == 1:
+            return nodes[0]
+        return {"type": "and", "children": nodes}
+
+    def parse_or():
+        nodes = [parse_and()]
+        while peek()[0] == "OR":
+            consume()
+            nodes.append(parse_and())
+        nodes = [n for n in nodes if n is not None]
+        if not nodes:
+            return None
+        if len(nodes) == 1:
+            return nodes[0]
+        return {"type": "or", "children": nodes}
+
+    root = parse_or()
+    while pos[0] < len(tokens):
+        if peek()[0] == "RPAREN":
+            consume()
+            continue
+        if parse_unary() is None:
+            consume()
+    return root
+
+
+def _ast_walk(node, negated=False):
+    """Yield (node, negated) for leaf term/phrase nodes."""
+    if node is None:
+        return
+    kind = node.get("type")
+    if kind in ("term", "phrase"):
+        yield node, negated
+    elif kind in ("and", "or"):
+        for child in node.get("children", []):
+            for item in _ast_walk(child, negated):
+                yield item
+    elif kind == "not":
+        for item in _ast_walk(node.get("child"), not negated):
+            yield item
+
+
+def _ast_positive_clauses(node):
+    """Backward-compatible DNF-style positive clause view (for evidence)."""
+    if node is None:
+        return []
+    kind = node.get("type")
+    if kind == "term":
+        return [[node["pattern"]]]
+    if kind == "phrase":
+        return [list(node["phrase"])]
+    if kind == "not":
+        return []
+    if kind == "or":
+        out = []
+        for child in node.get("children", []):
+            out.extend(_ast_positive_clauses(child))
+        return out
+    if kind == "and":
+        result = [[]]
+        for child in node.get("children", []):
+            sub = _ast_positive_clauses(child)
+            if not sub:
+                continue
+            merged = []
+            for left in result:
+                for right in sub:
+                    merged.append(left + right)
+            result = merged
+        return [list(dict.fromkeys(r)) for r in result] or [[]]
+    return []
 
 
 def parse_expression(expression):
     text = str(expression or "")
-    proximity = []
-
-    def prox_repl(m):
-        phrase = m.group(1)
-        n = int(m.group(2))
-        toks = norm_title_tokens(phrase)
-        if toks:
-            proximity.append({"phrase": toks, "distance": n})
-        return " " + phrase + " "
-
-    text = re.sub(r'"([^"]+)"\s*~\s*(\d+)', prox_repl, text)
-    text = re.sub(r"\b([A-Za-z0-9_]+(?:\s+[A-Za-z0-9_]+)+)\s+NEAR/(\d+)",
-                  prox_repl, text, flags=re.I)
-    neg = []
-
-    def not_paren(m):
-        neg.extend(norm_title_tokens(m.group(1)))
-        return " "
-
-    text = re.sub(r"\bNOT\b\s*\(([^)]*)\)", not_paren, text, flags=re.I)
-
-    def not_word(m):
-        neg.extend(norm_title_tokens(m.group(1)))
-        return " "
-
-    text = re.sub(r'\bNOT\b\s*("[^"]+"|[^\s()]+)', not_word, text, flags=re.I)
-
-    def minus_word(m):
-        neg.extend(norm_title_tokens(m.group(1)))
-        return " "
-
-    text = re.sub(r"(?<![A-Za-z0-9*])-([A-Za-z0-9*_]+)", minus_word, text)
-    clauses = []
-    for c in re.split(r"\bOR\b", text, flags=re.I):
-        pats = []
-        for part in re.split(r"\bAND\b", c, flags=re.I):
-            pats.extend(_expr_patterns(part))
-        if pats:
-            clauses.append(list(dict.fromkeys(pats)))
-    positive = sorted(set(p for cl in clauses for p in cl))
+    ast = _parse_expression_tokens(_tokenize_expression(text))
+    positive, negative, proximity = set(), set(), []
+    for node, negated in _ast_walk(ast):
+        if node["type"] == "term":
+            (negative if negated else positive).add(node["pattern"])
+        else:
+            proximity.append({"phrase": node["phrase"],
+                              "distance": node["distance"]})
+            for tok in node["phrase"]:
+                (negative if negated else positive).add(tok)
     return {
-        "clauses": clauses,
-        "positive_terms": positive,
-        "negative_terms": sorted(set(neg)),
+        "ast": ast,
+        "clauses": _ast_positive_clauses(ast),
+        "positive_terms": sorted(positive),
+        "negative_terms": sorted(negative),
         "proximity": proximity,
         "raw": expression,
     }
+
+
+def _ast_strip_not(node):
+    if node is None:
+        return None
+    kind = node.get("type")
+    if kind == "not":
+        return {"type": "true"}
+    if kind in ("and", "or"):
+        return {"type": kind,
+                "children": [_ast_strip_not(c) for c in node.get("children", [])]}
+    return node
+
+
+def _ast_eval(node, token_set, field_groups):
+    if node is None:
+        return False
+    kind = node.get("type")
+    if kind == "term":
+        pat = node["pattern"]
+        return any(_pattern_matches(pat, tok) for tok in token_set)
+    if kind == "phrase":
+        phrase, dist = node["phrase"], node.get("distance", 0)
+        return any(_proximity_ok(group, phrase, dist)
+                   for group in field_groups)
+    if kind == "and":
+        return all(_ast_eval(c, token_set, field_groups)
+                   for c in node.get("children", []))
+    if kind == "or":
+        return any(_ast_eval(c, token_set, field_groups)
+                   for c in node.get("children", []))
+    if kind == "not":
+        return not _ast_eval(node.get("child"), token_set, field_groups)
+    if kind == "true":
+        return True
+    return False
+
+
+def _ast_to_expression(node):
+    if node is None:
+        return ""
+    kind = node.get("type")
+    if kind == "term":
+        return node["pattern"]
+    if kind == "phrase":
+        text = '"%s"' % " ".join(node["phrase"])
+        if node.get("distance", 0) > 0:
+            text += "~%d" % node["distance"]
+        return text
+    if kind == "not":
+        child = node.get("child")
+        inner = _ast_to_expression(child)
+        if child is not None and child.get("type") in ("term", "phrase"):
+            return "NOT " + inner
+        return "NOT (" + inner + ")"
+    if kind == "and":
+        parts = []
+        for child in node.get("children", []):
+            text = _ast_to_expression(child)
+            if child.get("type") in ("or", "not"):
+                text = "(" + text + ")"
+            parts.append(text)
+        return " AND ".join(parts)
+    if kind == "or":
+        parts = []
+        for child in node.get("children", []):
+            text = _ast_to_expression(child)
+            if child.get("type") in ("and",):
+                text = "(" + text + ")"
+            parts.append(text)
+        return " OR ".join(parts)
+    if kind == "true":
+        return "TRUE"
+    return ""
+
+
+def _combined_query_expression(queries):
+    exprs = []
+    for q in queries:
+        text = _ast_to_expression(_as_parsed(q).get("ast"))
+        if text and text not in exprs:
+            exprs.append(text)
+    if not exprs:
+        return ""
+    if len(exprs) == 1:
+        return exprs[0]
+    return " OR ".join("(" + e + ")" for e in exprs)
 
 
 def _pattern_matches(pattern, tok):
@@ -862,31 +1154,82 @@ def _proximity_ok(tokens, phrase, distance):
     return False
 
 
-def expression_matches(parsed, tokens):
+def _negated_terms_present(parsed, token_set):
+    found = []
+    for node, negated in _ast_walk(parsed.get("ast")):
+        if not negated:
+            continue
+        if node["type"] == "term":
+            pat = node["pattern"]
+            if any(_pattern_matches(pat, tok) for tok in token_set):
+                found.append(pat)
+        else:
+            if all(tok in token_set for tok in node["phrase"]):
+                found.append(" ".join(node["phrase"]))
+    return sorted(set(found))
+
+
+def _failed_proximities(node, field_groups):
+    failed = []
+
+    def walk(item):
+        if item is None:
+            return
+        kind = item.get("type")
+        if kind == "phrase":
+            if not any(_proximity_ok(g, item["phrase"],
+                                     item.get("distance", 0))
+                       for g in field_groups):
+                failed.append({"phrase": item["phrase"],
+                               "distance": item.get("distance", 0)})
+        elif kind in ("and", "or"):
+            for child in item.get("children", []):
+                walk(child)
+        elif kind == "not":
+            walk(item.get("child"))
+
+    walk(node)
+    return failed
+
+
+def expression_matches(parsed, tokens, field_groups=None):
+    tokens = list(tokens or [])
     token_set = set(tokens)
-    for p in parsed["negative_terms"]:
-        if any(_pattern_matches(p, t) for t in token_set):
-            return False, {"excluded_by_negation": True,
-                           "negated_term_present": p}
-    for pr in parsed["proximity"]:
-        if not _proximity_ok(tokens, pr["phrase"], pr["distance"]):
-            return False, {"proximity_failed": pr}
-    for clause in parsed["clauses"]:
-        if all(any(_pattern_matches(p, t) for t in token_set) for p in clause):
-            return True, {}
-    return False, {}
+    if field_groups is None:
+        field_groups = [tokens]
+    else:
+        field_groups = [list(g) for g in field_groups]
+    ast = parsed.get("ast")
+    if _ast_eval(ast, token_set, field_groups):
+        return True, {}
+    detail = {}
+    # A negation is only causal when dropping NOT would make the positive
+    # condition match. "Positive condition never held" is not exclusion, and a
+    # matched independent OR branch never reaches this branch.
+    stripped = _ast_strip_not(ast)
+    if _ast_eval(stripped, token_set, field_groups):
+        neg_present = _negated_terms_present(parsed, token_set)
+        if neg_present:
+            detail["excluded_by_negation"] = True
+            detail["negated_term_present"] = neg_present[0]
+            detail["negated_terms_present"] = neg_present
+    if not detail.get("excluded_by_negation"):
+        failed = _failed_proximities(ast, field_groups)
+        if failed:
+            detail["proximity_failed"] = failed[0]
+    return False, detail
 
 
-def field_tokens_for_ref(ref, fields):
+def field_token_groups_for_ref(ref, fields):
     fields_l = set(str(f).lower() for f in (fields or ["title"]))
     all_fields = bool(fields_l & {"all", "all_fields", "full_text", "*",
                                   "title_and_abstract", "title+abstract",
                                   "everything"})
-    tokens = []
+    groups = []
     if not fields_l or "title" in fields_l or all_fields:
-        tokens += ref.get("_title_tokens") or norm_title_tokens(ref.get("title"))
+        groups.append(_search_tokens(ref.get("title")))
     if "abstract" in fields_l or all_fields:
-        tokens += norm_title_tokens(ref.get("abstract"))
+        groups.append(_search_tokens(ref.get("abstract")))
     if fields_l & {"keyword", "keywords", "mesh", "mesh_terms", "subject",
                    "subjects"} or all_fields:
         kw = _get_first(ref, ("keywords", "keyword", "mesh_terms", "subjects"),
@@ -894,7 +1237,14 @@ def field_tokens_for_ref(ref, fields):
         if isinstance(kw, str):
             kw = [kw]
         for k in _as_list(kw):
-            tokens += norm_title_tokens(k)
+            groups.append(_search_tokens(k))
+    return groups
+
+
+def field_tokens_for_ref(ref, fields):
+    tokens = []
+    for group in field_token_groups_for_ref(ref, fields):
+        tokens += group
     return tokens
 
 
@@ -919,10 +1269,15 @@ def _as_parsed(q):
     return q["_parsed"]
 
 
-def _query_matches_ref(q, ref):
+def _query_matches_ref_with_fields(q, ref, fields):
     parsed = _as_parsed(q)
-    tokens = field_tokens_for_ref(ref, q.get("fields"))
-    return expression_matches(parsed, tokens)
+    groups = field_token_groups_for_ref(ref, fields)
+    tokens = [t for group in groups for t in group]
+    return expression_matches(parsed, tokens, field_groups=groups)
+
+
+def _query_matches_ref(q, ref):
+    return _query_matches_ref_with_fields(q, ref, q.get("fields"))
 
 
 # --------------------------------------------------------------------------
@@ -966,8 +1321,7 @@ def match_reference(ref, index, fuzzy_title_threshold=FUZZY_TITLE_THRESHOLD):
             for rec in candidates:
                 conf = _identifier_conflict(ref, rec)
                 if conf:
-                    conflict_candidates.append({"record_id": rec["_id"],
-                                                "conflict": conf})
+                    conflict_candidates.append(_conflict_entry(rec, conf))
                 else:
                     compatible.append(rec)
             if compatible:
@@ -1015,13 +1369,13 @@ def match_reference(ref, index, fuzzy_title_threshold=FUZZY_TITLE_THRESHOLD):
             continue
         conf = _identifier_conflict(ref, rec)
         if conf:
-            tay_conflicts.append({"record_id": rec["_id"], "conflict": conf})
+            tay_conflicts.append(_conflict_entry(rec, conf))
             continue
         tay_candidates.append(rec)
     if tay_candidates:
         scored = _pick_best_record(ref, tay_candidates)
         best = scored[0][2]
-        return "strict", best, {
+        ev = {
             "rule": "title_author_year_exact",
             "key": "tay:%s|%s|%s" % (norm_title(ref.get("title")),
                                      first_author_surname(ref),
@@ -1038,6 +1392,9 @@ def match_reference(ref, index, fuzzy_title_threshold=FUZZY_TITLE_THRESHOLD):
                 (ref.get("_pmid") and not best.get("_pmid")) or
                 (best.get("_pmid") and not ref.get("_pmid"))),
         }
+        if tay_conflicts:
+            ev["conflicting_candidates_ignored"] = tay_conflicts
+        return "strict", best, ev
     # 3) fuzzy title similarity (order-aware, deterministic best candidate)
     fuzzy_candidates, conflict_fuzzy = [], []
     for rec in index["all"]:
@@ -1047,9 +1404,9 @@ def match_reference(ref, index, fuzzy_title_threshold=FUZZY_TITLE_THRESHOLD):
                 j, bj = _title_similarity(ref["_title_tokens"],
                                           rec["_title_tokens"])
                 if j >= fuzzy_title_threshold:
-                    conflict_fuzzy.append({"record_id": rec["_id"],
-                                           "jaccard": round(j, 4),
-                                           "conflict": conf})
+                    entry = _conflict_entry(rec, conf)
+                    entry["jaccard"] = round(j, 4)
+                    conflict_fuzzy.append(entry)
             continue
         if ref.get("_year") is not None and rec.get("_year") is not None and \
                 ref["_year"] != rec["_year"]:
@@ -1131,6 +1488,33 @@ def _year_window_evidence(queries):
              "years": q.get("years")} for q in queries]
 
 
+def classify_sources(ref, *args, **kwargs):
+    rows = ref.get("_source_rows")
+    if not rows:
+        return (*classify_gap(ref, *args, **kwargs), ref)
+    # Prefer an existing query over a change to fields, terms, year or library.
+    priority = ("identifier_anomaly", "source_or_log_incompleteness",
+                "field_limitation", "term_variant_miss",
+                "time_window_truncation", "source_not_indexed")
+    results = []
+    for row in sorted(rows, key=lambda r: (r["_source_key"] or "", r["_id"])):
+        local = dict(row, _id=ref["_id"], _doi=ref["_doi"])
+        reason, evidence = classify_gap(local, *args, **kwargs)
+        results.append((reason, evidence, row))
+    reason, evidence, row = min(results, key=lambda x:
+        priority.index(x[0]) if x[0] in priority else len(priority))
+    combined = dict(evidence, source_assessments=[
+        dict(record_id=r["_id"], database=r["_source"], year=r["_year"],
+             reason=c, evidence=e) for c, e, r in results])
+    if reason == "source_or_log_incompleteness":
+        combined["query_evidence"] = [
+            dict(q, record_id=r["_id"], reference_year=r["_year"])
+            for c, e, r in results if c == reason for q in e["query_evidence"]]
+        combined["queries_expected_to_match"] = sorted({
+            q["query_id"] for q in combined["query_evidence"]})
+    return reason, combined, dict(row, _id=ref["_id"], _source_rows=rows)
+
+
 def classify_gap(ref, queries, all_dbs, retrieved_dbs, year_range, clusters,
                  identifier_conflicts=None, gap_subtype=None):
     """Deterministic classification; evidence cites query/db/field/window."""
@@ -1182,113 +1566,105 @@ def classify_gap(ref, queries, all_dbs, retrieved_dbs, year_range, clusters,
         return "identifier_anomaly", ev
 
     # evaluate actual per-query matches on the reference's own database
-    title_only_matched = []
-    matched_any_field = []
+    declared_matched = []
     for q in relevant:
         ok, detail = _query_matches_ref(q, ref)
-        if not ok:
+        if not ok or not query_year_ok(q, ref_year):
             continue
-        if not query_year_ok(q, ref_year):
-            continue
-        fields = set(q.get("fields") or ["title"])
-        extended = bool(fields & {"abstract", "all", "all_fields", "full_text",
-                                  "keyword", "keywords", "*"})
-        if extended:
-            matched_any_field.append((q, detail))
-        else:
-            title_only_matched.append((q, detail))
-    if title_only_matched:
+        declared_matched.append((q, detail))
+    if declared_matched:
         return "source_or_log_incompleteness", {
-            "note": "query design (title fields, year window, source) should "
+            "note": "query design (declared fields, year window, source) should "
                     "have matched this record; retrieval set is incomplete or "
                     "the query/log is missing",
-            "queries_expected_to_match": [q["query_id"] for q, _ in title_only_matched],
+            "queries_expected_to_match": [q["query_id"]
+                                          for q, _ in declared_matched],
             "query_evidence": [
                 {"query_id": q["query_id"], "database": q["database"],
                  "expression": q["expression"], "fields": q["fields"],
                  "year_from": q.get("year_from"), "year_to": q.get("year_to")}
-                for q, _ in title_only_matched],
+                for q, _ in declared_matched],
             "reference_source": src_display,
             "reference_year": ref_year,
         }
-    # field limitation (#5): title covered by query union, evidence only in abstract
-    union_pats = []
-    for q in relevant:
-        union_pats.extend(_as_parsed(q)["positive_terms"])
-    uncovered_union = [t for t in ref_tokens
-                       if not any(_pattern_matches(p, t) for p in union_pats)]
     nearest = _nearest_query(ref_tokens, relevant)
     uncovered_nearest = _uncovered_terms(ref_tokens, nearest)
-    abstract_tokens = norm_title_tokens(ref.get("abstract"))
-    abstract_overlap = sorted(
-        {t for t in abstract_tokens
-         if any(_pattern_matches(p, t) for p in union_pats)})
-    title_covered_by_union = len(uncovered_union) == 0
-    abstract_covers_missing = [t for t in uncovered_nearest
-                               if t in set(abstract_tokens)]
-    if abstract_tokens and abstract_overlap and \
-            (title_covered_by_union or abstract_covers_missing):
-        searched_fields = sorted({f for q in relevant for f in q["fields"]})
+    # field limitation (#5): only when extending the original query's fields
+    # (with its exact grouping/NOT semantics) actually makes it match.
+    field_candidates = []
+    extended_aliases = {"abstract", "all", "all_fields", "full_text", "*",
+                        "title_and_abstract", "title+abstract", "everything"}
+    for q in relevant:
+        if not query_year_ok(q, ref_year):
+            continue
+        fields = list(q.get("fields") or ["title"])
+        if {str(f).lower() for f in fields} & extended_aliases:
+            continue
+        ext_fields = fields + ["abstract"]
+        ok_ext, detail_ext = _query_matches_ref_with_fields(q, ref, ext_fields)
+        if ok_ext:
+            field_candidates.append((q, detail_ext, ext_fields))
+    if field_candidates:
+        union_pats = []
+        for q in relevant:
+            union_pats.extend(_as_parsed(q)["positive_terms"])
+        abstract_tokens = norm_title_tokens(ref.get("abstract"))
+        abstract_overlap = sorted(
+            {t for t in abstract_tokens
+             if any(_pattern_matches(p, t) for p in union_pats)})
+        abstract_covers_missing = [t for t in uncovered_nearest
+                                   if t in set(abstract_tokens)]
+        q0 = field_candidates[0][0]
         return "field_limitation", {
-            "searched_fields": searched_fields,
+            "searched_fields": sorted({f for q in relevant
+                                       for f in (q.get("fields") or ["title"])}),
             "term_only_in": "abstract",
             "abstract_query_term_overlap": abstract_overlap,
             "uncovered_title_terms_for_nearest_query": uncovered_nearest,
             "nearest_query": nearest["query_id"] if nearest else None,
-            "candidate_query_fields": nearest["fields"] if nearest else None,
+            "candidate_query_fields": q0.get("fields"),
+            "candidate_extension_fields": field_candidates[0][2],
+            "queries_expected_to_match_after_field_extension":
+                [q["query_id"] for q, _, _ in field_candidates],
+            "query_evidence": [
+                {"query_id": q["query_id"], "database": q["database"],
+                 "expression": q["expression"], "fields": q.get("fields"),
+                 "extended_fields": ef}
+                for q, _, ef in field_candidates],
             "abstract_contains_missing_terms": abstract_covers_missing,
         }
-    # term / boolean / proximity constraint miss (#6)
-    if uncovered_nearest or not relevant or (nearest and not any(
-            _query_matches_ref(q, ref)[0] for q in relevant)):
-        ev = {
-            "uncovered_title_terms": uncovered_nearest,
-            "nearest_query": nearest["query_id"] if nearest else None,
-            "nearest_query_expression": nearest["expression"] if nearest else None,
-            "searched_fields": sorted({f for q in relevant for f in q["fields"]})
-            if relevant else [],
-            "reference_source": src_display,
-            "reference_year": ref_year,
-        }
-        # explanatory constraints from the nearest query
-        if nearest:
-            parsed = _as_parsed(nearest)
-            neg_hits = sorted({p for p in parsed["negative_terms"]
-                               for t in ref_tokens
-                               if _pattern_matches(p, t)})
-            if neg_hits:
-                ev["excluded_by_negation"] = True
-                ev["negated_terms_present"] = neg_hits
-            for pr in parsed["proximity"]:
-                if _proximity_ok(ref_tokens, pr["phrase"], pr["distance"]):
-                    continue
-                ev["proximity_constraint"] = pr
-                ev["proximity_failed"] = True
-            if len(parsed["clauses"]) > 1 and not neg_hits and not ev.get("proximity_failed"):
-                ev["boolean_clause_structure"] = parsed["clauses"]
-            if not uncovered_nearest and not neg_hits and not ev.get("proximity_failed"):
-                ev["note"] = ("all title terms appear across queries but no "
-                              "single query/constraint matches this record")
-        return "term_variant_miss", ev
-    # matched with extended fields (abstract) but still absent from retrieval
-    if matched_any_field:
-        return "source_or_log_incompleteness", {
-            "note": "query design with extended fields should have matched but "
-                    "record is absent from the retrieval set",
-            "queries_expected_to_match": [q["query_id"] for q, _ in matched_any_field],
-            "reference_source": src_display,
-            "reference_year": ref_year,
-        }
-    # all design constraints appear satisfied -> source/log incompleteness (#7)
-    candidate_qs = [q["query_id"] for q in relevant] or \
-        [q["query_id"] for q in queries]
-    return "source_or_log_incompleteness", {
-        "note": "query design should have matched this record; retrieval set "
-                "is incomplete or the query was not logged",
-        "queries_expected_to_match": candidate_qs,
+    # term / boolean / proximity constraint miss (#6): no declared-field
+    # match and no field-extension match exist (both checked above).
+    ev = {
+        "uncovered_title_terms": uncovered_nearest,
+        "nearest_query": nearest["query_id"] if nearest else None,
+        "nearest_query_expression": nearest["expression"] if nearest else None,
+        "searched_fields": sorted({f for q in relevant
+                                   for f in (q.get("fields") or ["title"])})
+        if relevant else [],
         "reference_source": src_display,
         "reference_year": ref_year,
     }
+    # explanatory constraints from the nearest query (causal negation only)
+    if nearest:
+        parsed = _as_parsed(nearest)
+        ok_nearest, detail_nearest = _query_matches_ref(nearest, ref)
+        if detail_nearest.get("excluded_by_negation"):
+            ev["excluded_by_negation"] = True
+            ev["negated_terms_present"] = detail_nearest.get(
+                "negated_terms_present", [])
+        if detail_nearest.get("proximity_failed"):
+            ev["proximity_constraint"] = detail_nearest["proximity_failed"]
+            ev["proximity_failed"] = True
+        if len(parsed.get("clauses") or []) > 1 and \
+                not ev.get("excluded_by_negation") and \
+                not ev.get("proximity_failed"):
+            ev["boolean_clause_structure"] = parsed["clauses"]
+        if not uncovered_nearest and not ev.get("excluded_by_negation") \
+                and not ev.get("proximity_failed"):
+            ev["note"] = ("all title terms appear across queries but no "
+                          "single query/constraint matches this record")
+    return "term_variant_miss", ev
 
 
 # --------------------------------------------------------------------------
@@ -1321,9 +1697,18 @@ def _clause_text(tokens):
 
 def _verify_new_query(ref, query):
     """Verify a target reference is actually matched by a new query."""
+    if ref.get("_source_rows"):
+        failures = set()
+        for row in ref["_source_rows"]:
+            ok, reasons = _verify_new_query(row, query)
+            if ok:
+                return True, []
+            failures.update(reasons)
+        return False, sorted(failures)
     parsed = parse_expression(query.get("expression", ""))
-    tokens = field_tokens_for_ref(ref, query.get("fields"))
-    ok, detail = expression_matches(parsed, tokens)
+    groups = field_token_groups_for_ref(ref, query.get("fields"))
+    tokens = [t for group in groups for t in group]
+    ok, detail = expression_matches(parsed, tokens, field_groups=groups)
     reasons = []
     if not ok:
         if detail.get("excluded_by_negation"):
@@ -1370,65 +1755,49 @@ def _fields_union(queries, default=("title",)):
 
 
 def simulate_supplementary(gap_items, refs_by_id, queries, retrieved_dbs,
-                           year_range, clusters, unusable_ids):
+                           year_range, clusters, unusable_ids,
+                           action_order="forward"):
+    """Offline supplementary-search simulation with net-gain attribution.
+
+    Every non-metadata action is verified against the full residual set of
+    unresolved missed references (not only its own gap class).  A reference
+    is credited at most once (to the first action that actually matches it);
+    references already satisfied by the original query are handled by a
+    separate log-verification bucket and never counted as query-change gain;
+    identity-pending and unusable records are never counted as new hits.
+    """
     missed = {g["reference_id"]: g for g in gap_items}
     unusable_ids = set(unusable_ids)
-    retrieved_now = set()
-    rounds = []
+    identity_pending_ids = {
+        rid for rid, g in missed.items() if g.get("reason") == "identifier_anomaly"
+    }
+    original_satisfied_ids = {
+        rid for rid, g in missed.items()
+        if g.get("reason") == "source_or_log_incompleteness"
+    }
     class_order = [
         "term_variant_miss", "field_limitation", "time_window_truncation",
         "source_not_indexed", "source_or_log_incompleteness",
         "identifier_anomaly",
     ]
 
-    def add_round(cls, db_label, expression, fields, lo, hi, affected,
-                  new_query_extra=None, action_note=None):
-        round_no = len(rounds) + 1
-        qid = "sup-%d-%s" % (round_no, cls)
-        new_query = {
-            "query_id": qid,
-            "database": db_label,
+    actions = []
+
+    def register_action(cls, db_label, expression, fields, lo, hi, affected,
+                        new_query_extra=None, action_note=None):
+        actions.append({
+            "cls": cls,
+            "db_label": db_label,
             "expression": expression,
             "fields": fields,
-            "year_from": lo,
-            "year_to": hi,
-        }
-        if new_query_extra:
-            new_query.update(new_query_extra)
-        verified, excluded = [], []
-        if cls == "identifier_anomaly":
-            excluded = [{"reference_id": rid, "reasons": ["metadata_repair_only"]}
-                        for rid in affected]
-        else:
-            for rid in affected:
-                ref = refs_by_id.get(rid)
-                if ref is None:
-                    excluded.append({"reference_id": rid,
-                                     "reasons": ["reference_missing"]})
-                    continue
-                ok, reasons = _verify_new_query(ref, new_query)
-                if ok:
-                    verified.append(rid)
-                    retrieved_now.add(rid)
-                else:
-                    excluded.append({"reference_id": rid, "reasons": reasons})
-        rounds.append({
-            "round": round_no,
-            "trigger_gap_class": cls,
-            "affected_misses": sorted(affected),
-            "new_query": new_query,
-            "newly_retrieved": sorted(verified),
-            "marginal_gain": len(verified),
-            "cumulative_missed_remaining": sorted(set(missed) - retrieved_now),
-            "verified_new_hits": sorted(verified),
-            "excluded_targets": excluded,
-            "requires_live_confirmation": True,
-            "note": action_note or (
-                "offline simulation: every newly_retrieved id was verified "
-                "against the new query's own expression/fields/year window "
-                "using the case reference metadata; live re-run required"),
+            "lo": lo,
+            "hi": hi,
+            "class_targets": sorted(affected),
+            "extra": new_query_extra or {},
+            "note": action_note,
         })
 
+    # ---- build the fixed action set from the initial gap classification
     # ---- term_variant_miss
     targets = sorted(rid for rid, g in missed.items()
                      if g["reason"] == "term_variant_miss"
@@ -1449,21 +1818,7 @@ def simulate_supplementary(gap_items, refs_by_id, queries, retrieved_dbs,
         clauses = []
         for rid in group:
             ref = refs_by_id[rid]
-            g = missed[rid]
-            ev = g.get("evidence") or {}
-            nearest = None
-            nq_id = ev.get("nearest_query")
-            if nq_id:
-                for q in rel:
-                    if q["query_id"] == nq_id:
-                        nearest = q
-                        break
-            if nearest is None:
-                nearest = _nearest_query(ref.get("_title_tokens") or [], rel)
             rtoks = ref.get("_title_tokens") or []
-            # targeted supplementary query: search the missing/metadata title
-            # terms actually belonging to this reference (verified below on
-            # the new query's own expression, never assumed).
             clause_tokens = list(rtoks)
             if clause_tokens and clause_tokens not in clauses:
                 clauses.append(clause_tokens)
@@ -1471,8 +1826,8 @@ def simulate_supplementary(gap_items, refs_by_id, queries, retrieved_dbs,
         fields = _fields_union(rel, default=("title",))
         target_years = [refs_by_id[r].get("_year") for r in group]
         lo, hi = _year_bounds_for_targets(rel, target_years)
-        add_round("term_variant_miss", db_label, expression, fields, lo, hi,
-                  group)
+        register_action("term_variant_miss", db_label, expression, fields,
+                        lo, hi, group)
 
     # ---- field_limitation
     targets = sorted(rid for rid, g in missed.items()
@@ -1491,20 +1846,23 @@ def simulate_supplementary(gap_items, refs_by_id, queries, retrieved_dbs,
         rel = [q for q in queries if q["db_key"] == dbk]
         if not rel and dbk == "unspecified":
             rel = list(queries)
-        clauses = _combine_query_clauses(rel)
-        if not clauses:
-            clauses = [refs_by_id[r].get("_title_tokens") or [] for r in group]
-        expression = " OR ".join(_clause_text(c) for c in clauses if c)
+        expression = _combined_query_expression(rel)
+        if not expression:
+            clauses = _combine_query_clauses(rel)
+            if not clauses:
+                clauses = [refs_by_id[r].get("_title_tokens") or [] for r in group]
+            expression = " OR ".join(_clause_text(c) for c in clauses if c)
         fields = _fields_union(rel, default=("title",))
         if "abstract" not in fields:
             fields.append("abstract")
         target_years = [refs_by_id[r].get("_year") for r in group]
         lo, hi = _year_bounds_for_targets(rel, target_years)
-        add_round("field_limitation", db_label, expression, fields, lo, hi,
-                  group,
-                  action_note="offline simulation widens searched fields to "
-                              "include abstract; each new hit verified on "
-                              "title+abstract tokens")
+        register_action(
+            "field_limitation", db_label, expression, fields, lo, hi, group,
+            action_note="offline simulation widens searched fields to include "
+                        "abstract while preserving the original query grouping/"
+                        "NOT semantics; each new hit is verified on "
+                        "title+abstract tokens against the full residual set")
 
     # ---- time_window_truncation
     targets = sorted(rid for rid, g in missed.items()
@@ -1536,16 +1894,17 @@ def simulate_supplementary(gap_items, refs_by_id, queries, retrieved_dbs,
         lo, hi = _year_bounds_for_targets(rel, target_years)
         extra = {}
         if any(q.get("years") for q in rel) and all(y is not None for y in target_years):
-            # keep an explicit year list only when every target year is known
             all_years = sorted({y for y in target_years if y is not None} |
                                {y for q in rel for y in (q.get("years") or [])})
             if all_years:
                 extra["years"] = all_years
-        add_round("time_window_truncation", db_label, expression, fields,
-                  lo, hi, group, new_query_extra=extra,
-                  action_note="widen the year window to include the missed "
-                              "reference years; each new hit verified on the "
-                              "targeted query expression and widened window")
+        register_action(
+            "time_window_truncation", db_label, expression, fields, lo, hi,
+            group, new_query_extra=extra,
+            action_note="widen the year window to include the missed "
+                        "reference years; each new hit verified on the "
+                        "targeted query expression and widened window against "
+                        "the full residual set")
 
     # ---- source_not_indexed
     targets = sorted(rid for rid, g in missed.items()
@@ -1585,12 +1944,14 @@ def simulate_supplementary(gap_items, refs_by_id, queries, retrieved_dbs,
             ys = sorted({y for q in queries for y in (q.get("years") or [])})
             if ys:
                 extra["years"] = ys
-        add_round("source_not_indexed", db_label, expression, fields, lo, hi,
-                  group, new_query_extra=extra,
-                  action_note="replay existing query constraints on the "
-                              "missing source; year/field limits preserved")
+        register_action(
+            "source_not_indexed", db_label, expression, fields, lo, hi, group,
+            new_query_extra=extra,
+            action_note="replay existing query constraints on the missing "
+                        "source; year/field limits preserved, verified against "
+                        "the full residual set")
 
-    # ---- source_or_log_incompleteness
+    # ---- source_or_log_incompleteness (log check, not query-change gain)
     targets = sorted(rid for rid, g in missed.items()
                      if g["reason"] == "source_or_log_incompleteness"
                      and rid not in unusable_ids)
@@ -1607,24 +1968,29 @@ def simulate_supplementary(gap_items, refs_by_id, queries, retrieved_dbs,
         rel = [q for q in queries if q["db_key"] == dbk]
         if not rel and dbk == "unspecified":
             rel = list(queries)
-        clauses = _combine_query_clauses(rel)
-        if not clauses:
-            clauses = [refs_by_id[r].get("_title_tokens") or [] for r in group]
-        expression = " OR ".join(_clause_text(c) for c in clauses if c)
+        expression = _combined_query_expression(rel)
+        if not expression:
+            clauses = _combine_query_clauses(rel)
+            if not clauses:
+                clauses = [refs_by_id[r].get("_title_tokens") or [] for r in group]
+            expression = " OR ".join(_clause_text(c) for c in clauses if c)
         fields = _fields_union(rel, default=("title",))
         target_years = [refs_by_id[r].get("_year") for r in group]
         lo, hi = _year_bounds_for_targets(rel, target_years)
-        add_round("source_or_log_incompleteness", db_label, expression, fields,
-                  lo, hi, group,
-                  action_note="replay expected queries / repair query log; "
-                              "gain is an offline upper bound")
+        register_action(
+            "source_or_log_incompleteness", db_label, expression, fields,
+            lo, hi, group,
+            action_note="replay expected queries with original grouping/NOT "
+                        "preserved; records already satisfied by the original "
+                        "query are listed under log_verification and are NOT "
+                        "counted as marginal query-change gain")
 
     # ---- identifier_anomaly (single zero-gain metadata action; never repeated)
     targets = sorted(rid for rid, g in missed.items()
                      if g["reason"] == "identifier_anomaly"
                      and rid not in unusable_ids)
     if targets:
-        add_round(
+        register_action(
             "identifier_anomaly", "metadata_repair",
             "repair missing/conflicting identifiers, then re-match",
             ["metadata"], None, None, targets,
@@ -1632,31 +1998,161 @@ def simulate_supplementary(gap_items, refs_by_id, queries, retrieved_dbs,
                         "marginal gain is honestly 0 and this action is not "
                         "repeated in later rounds")
 
-    residual_all = sorted(set(missed) - retrieved_now)
+    # Fixed action set: drop byte-identical duplicate conditions (a repeated
+    # action with unchanged conditions cannot add hits once run on the full
+    # residual set), then optionally apply the requested execution order.
+    deduped, seen_conditions = [], set()
+    for action in actions:
+        sig = (
+            action["db_label"], action["expression"],
+            json.dumps(action["fields"], sort_keys=True),
+            action["lo"], action["hi"],
+            json.dumps(action["extra"], sort_keys=True),
+        )
+        if sig in seen_conditions:
+            continue
+        seen_conditions.add(sig)
+        deduped.append(action)
+    actions = deduped
+    if action_order == "reverse":
+        actions = list(reversed(actions))
+    elif action_order not in (None, "", "forward"):
+        raise ValueError("unknown supplementary action order: %r" % action_order)
+
+    retrieved_now = set()
+    log_verified = set()
+    attribution = {}
+    log_entries = []
+    rounds = []
+
+    for action in actions:
+        round_no = len(rounds) + 1
+        cls = action["cls"]
+        qid = "sup-%d-%s" % (round_no, cls)
+        new_query = {
+            "query_id": qid,
+            "database": action["db_label"],
+            "expression": action["expression"],
+            "fields": action["fields"],
+            "year_from": action["lo"],
+            "year_to": action["hi"],
+        }
+        if action["extra"]:
+            new_query.update(action["extra"])
+        verified, excluded, round_log = [], [], []
+        if cls == "identifier_anomaly":
+            affected_round = sorted(action["class_targets"])
+            excluded = [{"reference_id": rid,
+                         "reasons": ["metadata_repair_only"]}
+                        for rid in affected_round]
+        else:
+            # Recompute over the FULL residual set of unresolved missed refs.
+            pool = sorted(set(missed) - retrieved_now - log_verified -
+                          unusable_ids)
+            affected_round = pool
+            for rid in pool:
+                ref = refs_by_id.get(rid)
+                if ref is None:
+                    excluded.append({"reference_id": rid,
+                                     "reasons": ["reference_missing"]})
+                    continue
+                if rid in identity_pending_ids:
+                    excluded.append({
+                        "reference_id": rid,
+                        "reasons": ["identity_pending_not_counted_as_new"],
+                    })
+                    continue
+                ok, reasons = _verify_new_query(ref, new_query)
+                if not ok:
+                    excluded.append({"reference_id": rid, "reasons": reasons})
+                    continue
+                if rid in original_satisfied_ids:
+                    if cls == "source_or_log_incompleteness":
+                        gap = missed.get(rid) or {}
+                        ev = gap.get("evidence") or {}
+                        entry = {
+                            "reference_id": rid,
+                            "reason": "original_query_already_matches",
+                            "expected_query_ids":
+                                ev.get("queries_expected_to_match") or [],
+                            "verified_against_new_query": qid,
+                        }
+                        log_verified.add(rid)
+                        round_log.append(entry)
+                        log_entries.append(dict(entry, round=round_no,
+                                                trigger_gap_class=cls))
+                    else:
+                        excluded.append({
+                            "reference_id": rid,
+                            "reasons": [
+                                "original_query_already_satisfied_log_check_only"
+                            ],
+                        })
+                    continue
+                verified.append(rid)
+                retrieved_now.add(rid)
+                attribution[rid] = {
+                    "round": round_no,
+                    "query_id": qid,
+                    "trigger_gap_class": cls,
+                }
+        newly_sorted = sorted(verified)
+        log_ids_round = sorted(e["reference_id"] for e in round_log)
+        rounds.append({
+            "round": round_no,
+            "trigger_gap_class": cls,
+            "affected_misses": affected_round,
+            "new_query": new_query,
+            "newly_retrieved": newly_sorted,
+            "marginal_gain": len(newly_sorted),
+            "log_verification": round_log,
+            "log_verification_ids": log_ids_round,
+            "cumulative_missed_remaining": sorted(
+                set(missed) - retrieved_now - log_verified),
+            "verified_new_hits": newly_sorted,
+            "excluded_targets": excluded,
+            "requires_live_confirmation": True,
+            "note": action["note"] or (
+                "offline simulation: every newly_retrieved id was verified "
+                "against the new query's own expression/fields/year window "
+                "using the case reference metadata over the full residual set; "
+                "live re-run required"),
+        })
+
+    residual_all = sorted(set(missed) - retrieved_now - log_verified)
     residual_actionable = [rid for rid in residual_all
                            if rid not in unusable_ids]
     residual_unusable = [rid for rid in residual_all if rid in unusable_ids]
+    residual_classes = sorted({missed[rid]["reason"]
+                               for rid in residual_actionable})
     if not residual_actionable:
+        stop_code = "no_actionable_residual"
         stop_reason = (
             "no actionable gap class with positive marginal gain remains"
             + ("; unusable records excluded from search remediation"
                if residual_unusable else ""))
     else:
-        rem_classes = sorted({missed[rid]["reason"] for rid in residual_actionable})
+        stop_code = "actionable_residual_unresolved"
         stop_reason = (
             "remaining actionable misses have no positive offline-only "
             "remedy (%s)%s" % (
-                ",".join(rem_classes),
+                ",".join(residual_classes),
                 "; unusable records excluded from search remediation"
                 if residual_unusable else ""))
     return {
         "rounds": rounds,
         "total_marginal_gain": len(retrieved_now),
         "newly_retrieved_ids": sorted(retrieved_now),
+        "newly_retrieved_attribution": attribution,
+        "log_verification": log_entries,
+        "log_verification_ids": sorted(log_verified),
         "residual_missed": residual_all,
         "residual_actionable": residual_actionable,
         "residual_unusable": residual_unusable,
+        "residual_actionable_classes": residual_classes,
         "stop_reason": stop_reason,
+        "stop_reason_code": stop_code,
+        "supplementary_order": action_order or "forward",
     }
 
 
@@ -1873,6 +2369,15 @@ def _adapt_contract_value(key, target, val, hint):
                            for x in val.get("not_completed") or [])
                 out.extend("error:" + x for x in val.get("errors") or [])
                 return out
+            if target == "identity_conflicts":
+                items = val.get("items") or []
+                if "id" in k:
+                    return [x.get("conflict_id") for x in items]
+                return items
+            if target == "closed_loop_review":
+                if any(x in k for x in ("queue", "review", "adjudicat")):
+                    return val.get("review_queue") or []
+                return val.get("sample") or []
         return val
     if hint == "number":
         if isinstance(val, dict):
@@ -1886,6 +2391,10 @@ def _adapt_contract_value(key, target, val, hint):
                 return val.get("count")
             if target == "supplementary_search":
                 return val.get("total_marginal_gain")
+            if target == "identity_conflicts":
+                return val.get("count")
+            if target == "closed_loop_review":
+                return len(val.get("review_queue") or [])
         return val
     if hint == "string":
         if isinstance(val, dict):
@@ -1987,6 +2496,216 @@ def resolve_case_id(raw, scopes, case_path):
 
 
 # --------------------------------------------------------------------------
+# complete identity-conflict export
+# --------------------------------------------------------------------------
+def _conflict_fields_from_candidates(candidates):
+    seen, out = set(), []
+    for cand in candidates:
+        for c in cand.get("conflict") or []:
+            key = (c.get("field"), tuple(c.get("values") or []))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({"field": c.get("field"),
+                        "values": list(c.get("values") or [])})
+    out.sort(key=lambda x: (str(x.get("field") or ""),
+                            tuple(str(v) for v in (x.get("values") or []))))
+    return out
+
+
+def _retrieval_links_for_ref(ref, retrieved):
+    links = []
+    for rec in retrieved:
+        matched_on = []
+        if ref.get("_doi") and rec.get("_doi") and ref["_doi"] == rec["_doi"]:
+            matched_on.append("doi")
+        if ref.get("_pmid") and rec.get("_pmid") and \
+                ref["_pmid"] == rec["_pmid"]:
+            matched_on.append("pmid")
+        if not matched_on and _same_title(ref, rec) and \
+                _years_compatible(ref, rec) and _authors_overlap(ref, rec):
+            matched_on.append("title_author_year")
+        if matched_on:
+            links.append({
+                "record_id": rec["_id"],
+                "database": rec["_db"],
+                "query_id": rec["_query"],
+                "matched_on": matched_on,
+            })
+    links.sort(key=lambda x: (str(x.get("record_id")),
+                              str(x.get("database")),
+                              str(x.get("query_id"))))
+    return links
+
+
+def build_identity_conflicts(reference_conflicts, refs, per_ref, retrieved):
+    """Complete deterministic export of every identity conflict candidate.
+
+    Sources: reference-set duplicate conflicts and conflicts surfaced while
+    matching a reference against the retrieval set (both ignored conflicts
+    next to a retained strict hit and unresolved fuzzy conflict candidates).
+    Each candidate keeps all identifiers, database, query_id and source.
+    """
+    ref_by_id = {r["_id"]: r for r in refs}
+    items = []
+    # (A) reference-set duplicate conflicts
+    for c in reference_conflicts or []:
+        cands = []
+        for cand in c.get("candidates") or []:
+            cc = dict(cand)
+            rid = cc.get("record_id")
+            ref_rec = ref_by_id.get(rid)
+            if ref_rec is not None and cc.get("side") == "reference":
+                cc["retrieval_links"] = _retrieval_links_for_ref(
+                    ref_rec, retrieved)
+            cands.append(cc)
+        cands.sort(key=lambda x: (str(x.get("side") or ""),
+                                  str(x.get("record_id"))))
+        ids = [x for x in (c.get("kept"), c.get("other")) if x]
+        statuses = []
+        for rid in ids:
+            if rid in per_ref:
+                statuses.append({"reference_id": rid,
+                                 "status": per_ref[rid]["status"]})
+            else:
+                statuses.append({
+                    "reference_id": rid,
+                    "status": "conflict_duplicate_excluded_from_coverage",
+                })
+        strict_ids = [rid for rid in ids
+                      if per_ref.get(rid, {}).get("status") == "strict_hit"]
+        strict_rec = None
+        if strict_ids:
+            strict_rec = (per_ref.get(strict_ids[0], {}).get("match")
+                          or {}).get("record_id")
+        items.append({
+            "kind": "reference_pair",
+            "contexts": ["reference_set_identifier_conflict"],
+            "reference_ids": ids,
+            "conflict_fields": _conflict_fields_from_candidates(cands),
+            "candidates": cands,
+            "requires_human_adjudication": True,
+            "strict_hit_preserved": bool(strict_ids),
+            "strict_match_record_id": strict_rec,
+            "reference_statuses": statuses,
+            "coverage_effect": "none",
+            "note": "same title/author/year reference records with conflicting "
+                    "identifiers were kept separate; both identifiers and "
+                    "sources are exported for human adjudication",
+        })
+    # (B) conflicts surfaced while matching each reference
+    for ref in refs:
+        entry = per_ref.get(ref["_id"])
+        if not entry:
+            continue
+        ev = entry.get("match") or {}
+        raw_cands = []
+        contexts = []
+        if ev.get("conflicting_candidates_ignored"):
+            raw_cands.extend(ev.get("conflicting_candidates_ignored") or [])
+            contexts.append("strict_hit_conflicting_candidate")
+        if ev.get("conflict_candidates"):
+            raw_cands.extend(ev.get("conflict_candidates") or [])
+            contexts.append("identifier_conflict_requires_adjudication")
+        if not raw_cands:
+            continue
+        uniq = {}
+        keep_keys = ("side", "record_id", "database", "query_id", "title",
+                     "year", "doi", "pmid", "authors", "source", "conflict",
+                     "jaccard")
+        for cand in raw_cands:
+            cc = {k: cand.get(k) for k in keep_keys if k in cand}
+            if "side" not in cc:
+                cc["side"] = "retrieved"
+            sig = (cc.get("record_id"),
+                   json.dumps(cc.get("conflict") or [], sort_keys=True))
+            uniq[sig] = cc
+        ref_cand = _conflict_candidate(ref, "reference")
+        ref_cand["retrieval_links"] = _retrieval_links_for_ref(ref, retrieved)
+        cands = [ref_cand]
+        for sig in sorted(uniq, key=lambda x: (str(x[0]), x[1])):
+            cands.append(uniq[sig])
+        cands.sort(key=lambda x: (str(x.get("side") or ""),
+                                  str(x.get("record_id")),
+                                  json.dumps(x.get("conflict") or [],
+                                             sort_keys=True)))
+        strict_preserved = entry.get("status") == "strict_hit"
+        items.append({
+            "kind": "reference_vs_retrieved",
+            "contexts": sorted(set(contexts)),
+            "reference_ids": [ref["_id"]],
+            "conflict_fields": _conflict_fields_from_candidates(cands),
+            "candidates": cands,
+            "requires_human_adjudication": True,
+            "strict_hit_preserved": strict_preserved,
+            "strict_match_record_id": (ev.get("record_id")
+                                       if strict_preserved else None),
+            "reference_statuses": [{"reference_id": ref["_id"],
+                                    "status": entry.get("status")}],
+            "coverage_effect": "none",
+            "note": "conflict candidates are exported in full; a retained "
+                    "strict match keeps its original status and any conflict "
+                    "is never counted as a strict hit or supplementary gain",
+        })
+
+    def _sort_key(item):
+        return (str(item.get("kind") or ""),
+                ",".join(str(x) for x in item.get("reference_ids") or []),
+                ",".join(str(c.get("record_id"))
+                         for c in item.get("candidates") or []))
+
+    items.sort(key=_sort_key)
+    for i, item in enumerate(items, 1):
+        item["conflict_id"] = "IC-%03d" % i
+    ref_conflict_ids = {}
+    for item in items:
+        for rid in item.get("reference_ids") or []:
+            ref_conflict_ids.setdefault(rid, []).append(item["conflict_id"])
+    return {
+        "schema_version": "identity-conflicts-1",
+        "complete": True,
+        "count": len(items),
+        "items": items,
+        "reference_conflict_ids": ref_conflict_ids,
+        "definition": "every identity conflict surfaced by reference-set "
+                      "deduplication or reference matching; candidates keep "
+                      "all identifiers, database, query_id and source; "
+                      "conflicts never alter coverage or supplementary gain",
+    }
+
+
+def write_identity_conflicts_csv(path, conflict_export):
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["conflict_id", "kind", "contexts", "reference_ids",
+                    "candidate_side", "record_id", "database", "query_id",
+                    "doi", "pmid", "title", "year", "authors", "source",
+                    "conflict_fields", "strict_hit_preserved",
+                    "strict_match_record_id",
+                    "requires_human_adjudication"])
+        for item in conflict_export.get("items") or []:
+            for cand in item.get("candidates") or []:
+                w.writerow([
+                    item.get("conflict_id"), item.get("kind"),
+                    ";".join(item.get("contexts") or []),
+                    ";".join(str(x) for x in
+                             (item.get("reference_ids") or [])),
+                    cand.get("side"), cand.get("record_id"),
+                    cand.get("database") or "", cand.get("query_id") or "",
+                    cand.get("doi") or "", cand.get("pmid") or "",
+                    cand.get("title") or "",
+                    "" if cand.get("year") is None else cand.get("year"),
+                    ";".join(cand.get("authors") or []),
+                    cand.get("source") or "",
+                    json.dumps(cand.get("conflict") or [],
+                               sort_keys=True, ensure_ascii=False),
+                    str(bool(item.get("strict_hit_preserved"))).lower(),
+                    item.get("strict_match_record_id") or "",
+                    str(bool(item.get("requires_human_adjudication"))).lower(),
+                ])
+
+
+# --------------------------------------------------------------------------
 # main
 # --------------------------------------------------------------------------
 def main(argv=None):
@@ -1994,6 +2713,11 @@ def main(argv=None):
     ap.add_argument("--case", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--now", default=None)
+    ap.add_argument("--supplementary-order", choices=["forward", "reverse"],
+                    default="forward",
+                    help="order for executing the fixed supplementary action set"
+                         " (default forward; reverse is for order-sensitivity"
+                         " self-tests)")
     args = ap.parse_args(argv)
 
     os.makedirs(args.out, exist_ok=True)
@@ -2056,6 +2780,7 @@ def main(argv=None):
             index["by_key"].setdefault(key, []).append(rec)
 
     per_ref, gap_items = {}, []
+    supplement_refs = {r["_id"]: r for r in refs}
     if refs and not retrieval_missing:
         for ref in refs:
             ref["_title_tokens"] = norm_title_tokens(ref.get("title"))
@@ -2100,7 +2825,7 @@ def main(argv=None):
                                 "excluded from hit eligibility",
                     }
                 else:
-                    reason, rev = classify_gap(
+                    reason, rev, supplement_refs[ref["_id"]] = classify_sources(
                         ref, queries, all_dbs, retrieved_dbs, year_range,
                         clusters, identifier_conflicts=conflicts)
                 entry["gap_reason"] = reason
@@ -2123,6 +2848,55 @@ def main(argv=None):
                 "year_bucket": year_bucket(ref.get("_year")),
                 "match": {"rule": "not_evaluated"},
             }
+
+    conflict_export = build_identity_conflicts(conflicts, refs, per_ref,
+                                               retrieved)
+    for rid, cids in conflict_export["reference_conflict_ids"].items():
+        if rid in per_ref:
+            per_ref[rid]["identity_conflict_ids"] = cids
+    for entry in per_ref.values():
+        entry.setdefault("identity_conflict_ids", [])
+    review_queue = []
+    queue_ids = set(conflict_export["reference_conflict_ids"])
+    for ref in refs:
+        if per_ref.get(ref["_id"], {}).get("status") == \
+                "fuzzy_hit_needs_adjudication":
+            queue_ids.add(ref["_id"])
+    for rid in sorted(queue_ids):
+        entry = per_ref.get(rid)
+        ev = (entry or {}).get("match") or {}
+        reasons = []
+        if entry and entry.get("status") == "fuzzy_hit_needs_adjudication":
+            reasons.append("fuzzy_match_requires_adjudication")
+        if ev.get("conflicting_candidates_ignored") or \
+                ev.get("conflict_candidates"):
+            reasons.append("identifier_conflict_requires_adjudication")
+        cids = conflict_export["reference_conflict_ids"].get(rid, [])
+        if cids:
+            reasons.append("identity_conflict_export")
+        candidate_ids = set()
+        for c in list(ev.get("conflicting_candidates_ignored") or []) + \
+                list(ev.get("conflict_candidates") or []):
+            if c.get("record_id"):
+                candidate_ids.add(c["record_id"])
+        for item in conflict_export["items"]:
+            if item["conflict_id"] in cids:
+                for c in item.get("candidates") or []:
+                    if c.get("record_id"):
+                        candidate_ids.add(c["record_id"])
+        review_queue.append({
+            "reference_id": rid,
+            "reference_status": (
+                entry.get("status") if entry is not None
+                else "conflict_duplicate_excluded_from_coverage"),
+            "in_coverage_reference_set": entry is not None,
+            "requires_human_adjudication": True,
+            "review_reasons": sorted(set(reasons)),
+            "identity_conflict_ids": list(cids),
+            "match_rule": ev.get("rule"),
+            "matched_record_id": ev.get("record_id"),
+            "candidate_record_ids": sorted(candidate_ids - {rid}),
+        })
 
     strict = sum(1 for v in per_ref.values() if v["status"] == "strict_hit")
     fuzzy = sum(1 for v in per_ref.values()
@@ -2164,15 +2938,20 @@ def main(argv=None):
     # ---- supplementary simulation
     if computable and denom:
         sup = simulate_supplementary(
-            gap_items, {r["_id"]: r for r in refs}, queries, retrieved_dbs,
-            year_range, clusters, unusable)
+            gap_items, supplement_refs, queries, retrieved_dbs,
+            year_range, clusters, unusable,
+            action_order=args.supplementary_order)
     else:
         sup = {
             "rounds": [], "total_marginal_gain": 0,
-            "newly_retrieved_ids": [], "residual_missed": [],
-            "residual_actionable": [], "residual_unusable": [],
+            "newly_retrieved_ids": [], "newly_retrieved_attribution": {},
+            "log_verification": [], "log_verification_ids": [],
+            "residual_missed": [], "residual_actionable": [],
+            "residual_unusable": [], "residual_actionable_classes": [],
             "stop_reason": "not simulated: coverage not computable"
                            if not computable else "no reference items",
+            "stop_reason_code": "not_computed",
+            "supplementary_order": args.supplementary_order,
         }
     gained = sup["total_marginal_gain"]
     sup_out = dict(sup)
@@ -2184,11 +2963,20 @@ def main(argv=None):
         "coverage_after_usable_upper_bound": (
             round((strict + gained) / float(usable_n), 4)
             if computable and usable_n else None),
+        "coverage_after_log_verification_upper_bound": (
+            round((strict + gained + len(sup.get("log_verification_ids") or []))
+                  / float(denom), 4)
+            if computable and denom else None),
         "caveat": "supplementary gain is an offline upper bound computed on "
                   "the case's own reference metadata and verified against "
-                  "each new query's own expression/fields/year window; it "
-                  "must be confirmed by an actual re-run against a live "
-                  "source before being reported as achieved coverage",
+                  "each new query's own expression/fields/year window over the "
+                  "full residual set; records already satisfied by the "
+                  "original query are listed under log_verification and are "
+                  "not counted in marginal gain or coverage_after_offline_"
+                  "upper_bound (only in coverage_after_log_verification_"
+                  "upper_bound); everything must be confirmed by an actual "
+                  "re-run against a live source before being reported as "
+                  "achieved coverage",
     })
 
     matrix = build_matrix(refs, per_ref, clusters)
@@ -2225,6 +3013,8 @@ def main(argv=None):
         for c in matrix["cells"]:
             w.writerow([c["database"], c["year_bucket"], c["topic_cluster"],
                         c["expected"], c["strict_hits"], c["coverage"]])
+    ic_csv = os.path.join(args.out, "identity_conflicts.csv")
+    write_identity_conflicts_csv(ic_csv, conflict_export)
     png_ok = isinstance(png, str) and os.path.isfile(png)
     pdf_ok = isinstance(pdf_or_err, str) and os.path.isfile(pdf_or_err)
 
@@ -2257,7 +3047,7 @@ def main(argv=None):
         "case_id": resolve_case_id(raw, scopes, args.case),
         "skill": {"name": "search-coverage-gap-matrix",
                   "version": SKILL_VERSION,
-                  "engine": "coverage-analysis-py-0.2.0"},
+                  "engine": "coverage-analysis-py-0.2.2"},
         "generated_at": args.now,
         "matching_rules_version": MATCHING_RULES_VERSION,
         "research_question": _pick(scopes, "research_question", "question",
@@ -2307,12 +3097,18 @@ def main(argv=None):
                                     if g["reason"] == "record_unusable"]},
         "supplementary_search": sup_out,
         "coverage_matrix": matrix,
+        "identity_conflicts": conflict_export,
         "closed_loop_review": {
             "sample_size": len(sample),
             "sample": sample,
+            "review_queue": review_queue,
+            "review_queue_size": len(review_queue),
             "human_agreement": None,
-            "note": "agreement is filled in only after a human adjudicates "
-                    "the sample; never auto-set",
+            "note": "sample is the fixed every-5th spot check; review_queue "
+                    "lists every reference needing human adjudication "
+                    "(conflicts and fuzzy matches); human_agreement is filled "
+                    "in only after a human adjudicates the sample and is "
+                    "never auto-set",
         },
         "evidence": {
             "queries": [{
@@ -2372,6 +3168,7 @@ def main(argv=None):
         "coverage_per_reference_csv": cov_csv,
         "gap_classification_csv": gap_csv,
         "coverage_matrix_csv": matrix_csv,
+        "identity_conflicts_csv": ic_csv,
         "coverage_matrix_png": png if png_ok else None,
         "coverage_report_pdf": pdf_or_err if pdf_ok else None,
         "render_error": pdf_or_err if isinstance(pdf_or_err, dict) else None,

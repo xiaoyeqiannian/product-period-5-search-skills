@@ -1,7 +1,7 @@
 # 检索覆盖率与遗漏分析 Skill — 提交说明
 
 本文件说明本次提交解决的问题、作品用法与相对基线的增益。作品本体为 `SKILL.md`
-（`name: search-coverage-gap-matrix`，v0.2.0）及其文本资源（`references/`、`scripts/`、
+（`name: search-coverage-gap-matrix`，v0.2.2）及其文本资源（`references/`、`scripts/`、
 `examples/`、`tests/`）。全部为离线确定性 Python 标准库实现，无网络、无 LLM。
 
 ## 好任务
@@ -18,7 +18,7 @@
 ## 好作品
 
 装载于 `/skills/weekly-skill` 后读取 `/input/case.json`，产出遵守 `output_contract` 与
-`case_id` 的 `/app/output/result.json`，并附 3 份 CSV、真实 PNG 热力图与 PDF 报告。
+`case_id` 的 `/app/output/result.json`，并附 4 份 CSV、真实 PNG 热力图与 PDF 报告。
 
 调用方式：
 
@@ -27,7 +27,7 @@ python3 scripts/coverage_analysis.py --case /input/case.json --out /app/output
 python3 scripts/selfcheck.py --result /app/output/result.json --case /input/case.json
 ```
 
-关键流程与 v0.2.0 改进（均针对可复现的基线缺陷，附回归测试）：
+关键流程与 v0.2.0–v0.2.2 改进（均针对可复现的基线缺陷，附回归测试）：
 
 1. **参考集冻结与冲突感知去重**：按 DOI/PMID 与标题+作者+年份安全合并重复；
    同名但标识冲突的记录不合并、保留并记入 `identifier_conflicts`；合并时不可用状态取并集；
@@ -40,18 +40,29 @@ python3 scripts/selfcheck.py --result /app/output/result.json --case /input/case
 3. **按数据库隔离的漏检归因**：七类固定优先级（不可用/来源未收录/时间窗/标识异常/
    字段限制/词变体/来源或日志缺失），只使用参考项来源库对应的查询，跨库查询不污染归因；
    解析 OR/AND/NOT/`-term`/邻近 `~N`/通配符，证据落到具体 query/db/field/year。
-4. **逐条验证的补充检索**：每轮新查询带表达式、字段、数据库、年份窗；每个
-   `newly_retrieved` 都必须通过新查询自身的重新匹配，未通过者进入 `excluded_targets`
-   并写原因；增益为 0 的元数据修复动作只做一次，残余分为
-   `residual_actionable` 与 `residual_unusable`，并给出停止原因和离线上界警示。
+4. **逐条验证的补充检索与净增益**：每轮新查询带表达式、字段、数据库、年份窗；
+   每个非元数据动作对**当前全部残余**逐篇重新匹配并唯一归属首次命中，
+   `sum(marginal_gain)=|newly_retrieved_ids|`、残余可复算且交换动作顺序不变；
+   原查询已满足者单列 `log_verification`、不计净新增；身份待核/撤稿不可用不计新增；
+   未通过验证者进入 `excluded_targets` 并写原因；增益为 0 的重复条件不重复执行，
+   元数据修复动作只做一次；残余分为 `residual_actionable` 与 `residual_unusable`，
+   停止理由带 `stop_reason_code` 并与残余一致，并给出离线上界警示。
 5. **合同满足与机器自查**：`output_contract` 键按别名映射且按声明类型适配
    （number/list/string）；`selfcheck.py` 复算覆盖率、分类计数、补检增益/残余、矩阵、
    真实 PNG/PDF 签名、case_id 一致性与合同字段类型，任一不符非零退出。
+6. **完整身份冲突导出与人工复核队列**：参考集去重冲突与匹配阶段出现的全部标识冲突
+   （含严格命中旁被忽略的冲突候选、模糊待裁决冲突候选、参考对冲突）进入
+   `identity_conflicts.items[]` 与新增 `identity_conflicts.csv`，每个候选保留
+   DOI/PMID/题名/年份/作者/来源与 `database`/`query_id`，参考侧候选带
+   `retrieval_links`；严格命中保持原状态且冲突不计严格命中或补检新增；
+   `closed_loop_review.review_queue[]` 完整覆盖所有冲突参考项与 fuzzy 参考项，
+   原有 3 份主表 CSV 逐字节不变，无冲突时导出为空且 CSV 仅表头。
 
 最小示例见 `examples/fixture_case.json`（本地自测夹具 `LOCAL-FIXTURE-COVERAGE-001`，
 非官方案例、非预置答案），说明与示意输出见 `references/usage.md`。回归测试
-`tests/regression_probes.py` 覆盖 51 项断言（年份/Unicode/DOI/空集与缺失/去重冲突/
-跨库隔离/否定与邻近/字段限制/标识歧义确定性/空参考集渲染/夹具重跑确定性等）。
+`tests/regression_probes.py` 覆盖 80 项断言（年份/Unicode/DOI/空集与缺失/去重冲突/
+跨库隔离/否定与邻近/字段限制/标识歧义确定性/空参考集渲染/夹具重跑确定性/身份冲突
+完整导出与自查拒收等）。
 
 ## 好效果
 
@@ -62,11 +73,15 @@ python3 scripts/selfcheck.py --result /app/output/result.json --case /input/case
   提交旧候选。
 - 夹具实测：strict 5/12 = 0.4167、fuzzy 1 单列、六类漏检各 1；补检 4 条新增命中全部
   经新查询表达式校验，`identifier_anomaly` 动作增益 0 且仅一次；残余可行动 `R10` 与
-  不可用 `R11` 分离；离线上界 0.75；`selfcheck.py` 12 项断言全部通过；同输入同目录重跑
-  `result.json` 完全一致。
-- 51 项回归断言全部通过，其中针对基线曾出现的崩溃/误判（混合年份类型、NFC/NFD、
+  不可用 `R11` 分离；离线上界 0.75；`selfcheck.py` 14 项断言全部通过；同输入同目录重跑
+  `result.json` 完全一致；身份冲突导出为空且 `identity_conflicts.csv` 仅表头。
+- 80 项回归断言全部通过，其中针对基线曾出现的崩溃/误判（混合年份类型、NFC/NFD、
   IL-2/IL-6、DOI 形态、空检索、缺失检索、标识冲突、跨库污染、否定/邻近、空参考集渲染、
   case_id 内外层、合同类型）逐一验证。
+- 身份冲突完整导出的 6 组本地重放（无冲突对照、单冲突、双冲突正反序、严格命中旁
+  PMID 冲突、参考对冲突）全部通过：冲突清单候选与 `database`/`query_id` 可回连输入、
+  逐篇 JSON/复核队列/CSV 一致，覆盖率与补检增益在修改前后完全相同，原有 3 份 CSV
+  逐字节不变，`selfcheck.py` 均通过；证据见 `research/20261218T171157Z-conflict-export-replay/`。
 - 本 Skill 为离线确定性计算，重复运行与规模变化下结果一致，异常输入显式落入
   `status.errors/not_completed` 或 `uncertainty`；不使用网络或模型推理，成本稳定。
 

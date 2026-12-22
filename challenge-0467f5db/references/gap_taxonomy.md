@@ -36,10 +36,23 @@
 - **补检动作逐条验证**：每条 `newly_retrieved` 必须通过新查询自身的
   表达式/字段/年份窗/数据库校验；未通过的目标进入 `excluded_targets` 并附原因
   （如 `uncovered_terms:...`、`year_outside_new_window`、`database_not_matching`）。
+- **全残余集复算与唯一归属**：每个非元数据动作都对当前全部未解决遗漏复核（不仅本类
+  目标），同一篇只归首个命中它的动作；`sum(marginal_gain)=|union newly_retrieved|`，
+  `residual_missed = 初始遗漏 − newly_retrieved_ids − log_verification_ids`。交换动作
+  顺序保持并集/残余/停止理由不变，`newly_retrieved_attribution` 显式记录首次归属。
+- **日志核查与净新增分列**：原查询在本库按声明字段/年份/来源已满足却缺席的记录
+  归入 `source_or_log_incompleteness` 动作的 `log_verification`；它是日志/响应完整性
+  核查，不计入 `newly_retrieved`/`marginal_gain`（也不计入
+  `coverage_after_offline_upper_bound`，另见 `coverage_after_log_verification_upper_bound`）。
+- **身份待核与不可用不计新增**：`identifier_anomaly`（缺 DOI / 标识冲突待核）以及
+  撤稿/无法获取全文的记录即使被某补检表达式意外匹配，也不计入 `newly_retrieved`；
+  它们留在 `residual_actionable`/`residual_unusable` 或 `excluded_targets` 中并写明原因。
 - **零增益不重复**：同一条零增益动作不会在后续轮次重复；`identifier_anomaly`
-  的元数据修复动作只执行一次。
-- **残余分层**：`residual_missed` 全部残余；`residual_actionable` 仍可行动的；
-  `residual_unusable` 仅不可用记录（不进入补检目标）；`stop_reason` 说明原因。
+  的元数据修复动作只执行一次。重复执行同一条件在第一次已覆盖全残余后不可能新增。
+- **残余分层**：`residual_missed` 全部残余（已扣除净新增与日志核查确认）；
+  `residual_actionable` 仍可行动的；`residual_unusable` 仅不可用记录（不进入补检目标）；
+  `residual_actionable_classes` 列出残余类别；`stop_reason` 说明原因，
+  `stop_reason_code` 与 `residual_actionable` 是否为空一一对应并由自查校验。
 
 ## 反模式对照（对应题面点名的四种失效）
 

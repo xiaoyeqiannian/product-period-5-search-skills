@@ -21,8 +21,8 @@
 
 `case_id`、`skill`、`generated_at`、`matching_rules_version`、`research_question`、
 `search_scope`、`reference_set`、`status`、`retrieved`、`coverage`、`gaps`、
-`supplementary_search`、`coverage_matrix`、`closed_loop_review`、`evidence`、
-`uncertainty`、`artifacts`、`contract_check`。
+`supplementary_search`、`coverage_matrix`、`identity_conflicts`、
+`closed_loop_review`、`evidence`、`uncertainty`、`artifacts`、`contract_check`。
 
 关键子字段：
 
@@ -33,14 +33,47 @@
 - `reference_set = {frozen_count, items[], duplicates_merged[], unusable_ids[],
   identifier_conflicts[], input_key}`
 - `gaps.items[] = {reference_id, reason, evidence}`
-- `supplementary_search.rounds[] = {round, trigger_gap_class, affected_misses[]
-  , new_query, newly_retrieved[], marginal_gain, cumulative_missed_remaining[],
-  verified_new_hits[], excluded_targets[], requires_live_confirmation, note}`
-  + `total_marginal_gain` / `coverage_before` / `coverage_after_offline_upper_bound`
-  / `coverage_after_usable_upper_bound` / `newly_retrieved_ids` / `residual_missed`
-  / `residual_actionable` / `residual_unusable` / `stop_reason` / `caveat`
+- `supplementary_search.rounds[] = {round, trigger_gap_class, affected_misses[],
+  new_query, newly_retrieved[], marginal_gain, log_verification[],
+  log_verification_ids[], cumulative_missed_remaining[], verified_new_hits[],
+  excluded_targets[], requires_live_confirmation, note}`
+  - 非元数据动作的 `affected_misses` 是该步开始时全部未解决残余（可含待核/不可用
+    且会在 `excluded_targets` 写明不计新增原因）；`newly_retrieved ∪ excluded_targets
+    ∪ log_verification_ids = affected_misses`。
+  - `newly_retrieved` 只含新查询净新增且首次归属本篇的文献；`marginal_gain =
+    len(newly_retrieved)`；原查询已满足者只进 `log_verification`（`marginal_gain` 为 0）。
+  + `total_marginal_gain`（= `sum(marginal_gain)` = `|newly_retrieved_ids|`）/
+  `newly_retrieved_attribution{ref_id:{round,query_id,trigger_gap_class}}` /
+  `log_verification[]` / `log_verification_ids[]` / `coverage_before` /
+  `coverage_after_offline_upper_bound`（仅净新增，不含日志核查） /
+  `coverage_after_usable_upper_bound` / `coverage_after_log_verification_upper_bound` /
+  `newly_retrieved_ids` / `residual_missed` / `residual_actionable` /
+  `residual_unusable` / `residual_actionable_classes` / `stop_reason` /
+  `stop_reason_code`（`no_actionable_residual` 或 `actionable_residual_unresolved`） /
+  `supplementary_order` / `caveat`
+  - 不变式：`residual_missed = 初始遗漏 − newly_retrieved_ids − log_verification_ids`，
+    `residual_actionable = residual_missed − residual_unusable`。
 - `coverage_matrix = {axes{databases,year_buckets,topic_clusters}, cells[],
   empty_cells_expected_nonzero[], definition}`
+- `identity_conflicts = {schema_version, complete, count, items[],
+  reference_conflict_ids{}, definition}`：`items[]` 含 `conflict_id`（`IC-001…`）、
+  `kind`（`reference_pair` / `reference_vs_retrieved`）、`contexts[]`、`reference_ids[]`、
+  `conflict_fields[{field,values}]`、`candidates[]`（`side`=`reference`/`retrieved`、
+  `record_id`、`doi`、`pmid`、`title`、`year`、`authors`、`source`、`database`、
+  `query_id`、`conflict`，参考侧另含 `retrieval_links[]`）、`strict_hit_preserved`、
+  `strict_match_record_id`、`reference_statuses[]`、`requires_human_adjudication=true`、
+  `coverage_effect="none"`。`reference_conflict_ids` 把参考 id 映射到冲突 id 列表。
+- `closed_loop_review = {sample_size, sample[], review_queue[], review_queue_size,
+  human_agreement, note}`：`sample` 是固定每 5 篇抽检；`review_queue[]` 是完整
+  人工复核队列，覆盖所有冲突参考项与 fuzzy 待裁决参考项，每项含 `reference_id`、
+  `reference_status`、`in_coverage_reference_set`、`review_reasons[]`、
+  `identity_conflict_ids[]`、`match_rule`、`matched_record_id`、
+  `candidate_record_ids[]`、`requires_human_adjudication=true`；
+  `human_agreement` 保持 null。
+- `artifacts` 额外含 `identity_conflicts_csv`（逐候选展开，列为 `conflict_id, kind,
+  contexts, reference_ids, candidate_side, record_id, database, query_id, doi, pmid,
+  title, year, authors, source, conflict_fields, strict_hit_preserved,
+  strict_match_record_id, requires_human_adjudication`；无冲突时仅表头）。
 - `status = {completed[], not_completed[], errors[], warnings[]}`
 - `evidence.queries[]` 记录查询清单，`evidence.reference_graph` 含 `adjacency`
   与 `edge_list`；`evidence.input_keys_detected` 记录命中的输入字段名

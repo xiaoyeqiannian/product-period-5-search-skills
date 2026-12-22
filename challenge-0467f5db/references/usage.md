@@ -17,10 +17,15 @@
    ```
 
    退出码 0 = 所有断言通过；非 0 = 有字段缺失、类型不符或数字对不上，必须先修。
-4. 人工看三处：`gaps.items[].evidence` 是否指到了具体查询/库/字段/年份；
+4. 人工看四处：`gaps.items[].evidence` 是否指到了具体查询/库/字段/年份；
    `supplementary_search.rounds[].newly_retrieved` 是否都在 `verified_new_hits` 里
    （未通过的看 `excluded_targets[].reasons`）；
-   `supplementary_search.residual_actionable` 与 `residual_unusable` 是否分开。
+   `newly_retrieved_attribution` 是否每篇只归属一次、`log_verification_ids` 是否与净新增
+   分列且未计入 `total_marginal_gain`；
+   `supplementary_search.residual_actionable` 与 `residual_unusable` 是否分开，
+   `stop_reason_code` 是否与 `residual_actionable` 一致。
+   可选 `--supplementary-order reverse` 只用于顺序敏感性自测（默认 forward），
+   forward/reverse 的并集、残余与停止理由应一致。
 
 ## 最小示例（**示意输出，示例，不是正式案例结果**）
 
@@ -42,8 +47,11 @@ python3 scripts/selfcheck.py --result run/output/result.json --case examples/fix
   （`residual_actionable=["R10"]`、`residual_unusable=["R11"]`）；
   离线上界覆盖率 `0.75`；停止原因 = 剩余可行动遗漏无离线正增益解，
   且不可用记录不进入检索补救。
-- 预览：真实 PNG（数据库×主题簇热力图）与 2 页 PDF；CSV 三份。
-- 自查：12 项断言全部通过，`SELFCHECK PASS`。
+- 身份冲突：夹具无冲突，`identity_conflicts.count=0`，`identity_conflicts.csv`
+  仅表头；`closed_loop_review.review_queue` 仅列出 fuzzy 参考项 R05。
+- 预览：真实 PNG（数据库×主题簇热力图）与 2 页 PDF；CSV 四份（新增
+  `identity_conflicts.csv`）。
+- 自查：14 项断言全部通过，`SELFCHECK PASS`。
 - 同输入同目录重跑 `result.json` 完全一致（确定性）。
 
 ## 失败处理

@@ -57,7 +57,31 @@ denominator              = 冻结去重后的参考集大小（绝不来自检�
 若两条记录**标识不同但标题+作者+年份相同**（如 DOI 冲突），则不合并：
 两条例入 `reference_set.identifier_conflicts` 并各自保留在分母中；后续命中判定
 若遇标识冲突，返回 `fuzzy_hit_needs_adjudication`（附 `conflict_candidates`），
-绝不静默按先来后到吞掉一条。
+绝不静默按先来后到吞掉一条。全部冲突候选（含参考集去重对与匹配阶段出现的候选）
+完整导出到 `identity_conflicts.items[]` 与 `identity_conflicts.csv`，每个候选保留
+`database`/`query_id`/`source` 与全部标识符，参考侧候选带 `retrieval_links`；
+若同一参考项在严格命中之外还存在冲突候选，严格命中保持原状态，冲突候选记入
+`conflicting_candidates_ignored`，且冲突不计为严格命中或补检新增；所有冲突参考项
+与 fuzzy 参考项都进入 `closed_loop_review.review_queue`（完整队列），`sample`
+仍只是固定每 5 篇抽检。
+
+## 查询表达式与遗漏归因
+
+- **布尔 AST**：查询表达式按括号、`OR`、`AND`/隐式 AND、`NOT`（含 `-term`）解析为
+  AST，优先级 `NOT` > `AND` > `OR`；`NOT` 只作用于紧随其后的项或括号组。
+  例如 `(biomarker NOT animal) OR pulmonary` 中 `NOT animal` 仅约束左分支，
+  独立分支 `pulmonary` 命中时不得判为被否定排除。
+- **短语与邻近**：引号短语与 `"phrase"~N`、`NEAR/N` 保留词序和最大间隔，
+  且只在同一字段内匹配（不跨题名/摘要边界）；普通 AND 词项可跨字段。
+- **字段限制归因**：只有把原查询按原分组/否定语义扩展字段（题名 → 题名+摘要）
+  后确实命中，才归为 `field_limitation`；扩展后仍不命中归为 `term_variant_miss`。
+- **否定归因**：仅当去掉 NOT 约束后正向条件成立（即“去掉 NOT 才命中”）才标
+  `excluded_by_negation=true`；正向条件本就不成立不算排除，独立 OR 分支已命中
+  也不算排除。
+- **补检验证**：字段扩展补检式保留原查询分组与 NOT 语义，逐篇用新查询表达式
+  重新匹配后才计入 `newly_retrieved`/`marginal_gain`。每个非元数据补检动作都对
+  当前全部残余逐篇复核，首次命中唯一归属；原查询已满足者单列 `log_verification`，
+  身份待核/撤稿不可用不计新增。
 
 ## 检索键索引
 

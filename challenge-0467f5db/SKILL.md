@@ -36,7 +36,8 @@ python3 scripts/selfcheck.py  --result /app/output/result.json --case /input/cas
 ```
 
 `--out` 下产出：`result.json`、`coverage_per_reference.csv`、`gap_classification.csv`、
-`coverage_matrix.csv`、`coverage_matrix.png`、`coverage_report.pdf`。
+`coverage_matrix.csv`、`identity_conflicts.csv`、`coverage_matrix.png`、
+`coverage_report.pdf`。
 只依赖 Python 标准库；PNG/PDF 预览额外需要 matplotlib（缺失时渲染降级为
 `artifacts.render_error`，JSON/CSV 仍完整）。
 
@@ -44,7 +45,7 @@ python3 scripts/selfcheck.py  --result /app/output/result.json --case /input/cas
 
 单案例一份 `result.json`，含 `case_id` 与 canonical 分区：`status`、`reference_set`、
 `retrieved`、`coverage`、`gaps`、`supplementary_search`、`coverage_matrix`、
-`evidence`、`uncertainty`。若案例自带 `output_contract`，其每个声明字段都会出现在
+`identity_conflicts`、`evidence`、`uncertainty`。若案例自带 `output_contract`，其每个声明字段都会出现在
 `result.json` 里；字段类型按声明自动适配（例如声明为 number 的覆盖率给数值、
 声明为 list 的遗漏给 id 列表），映射表在 `scripts/coverage_analysis.py` 的
 `CONTRACT_ALIASES` 与 `_adapt_contract_value`。
@@ -74,13 +75,30 @@ python3 scripts/selfcheck.py  --result /app/output/result.json --case /input/cas
 - **来源未收录 / 时间窗截断 / 标识异常 / 字段限制 / 词变体 / 来源或日志缺失**：
   按固定优先级归因，证据带具体 query/db/field/year；查询按数据库隔离，
   跨库查询不会污染本库归因。
-- **查询表达式**：解析 OR / AND / NOT / `-term` / `"phrase"~N` / 通配符；
-  证据会标出被否定词排除、邻近约束失败、字段限制等。
-- **补检收益是离线上界且逐条验证**：每条 `newly_retrieved` 都用新查询自己的
-  表达式/字段/年份窗重新匹配过；无法验证的目标放入 `excluded_targets` 并写原因。
-  增益 0 的元数据修复动作（`identifier_anomaly`）只做一次，不重复空转。
-  必须真实重跑后才可宣称“遗漏已下降”；`supplementary_search.caveat` 里明说。
-- **人工抽检一致性不自动填**：`closed_loop_review.human_agreement` 保持 null。
+- **查询表达式**：按括号解析 OR / AND / NOT / `-term` / `"phrase"~N` / 通配符
+  为布尔 AST，保留分组与局部 NOT 作用域（如 `(A NOT B) OR C` 中独立分支 C 命中
+  不算被排除）；短语/邻近只在同一字段内匹配。字段限制归因要求按原分组/否定语义
+  扩展字段后确实命中；只有“去掉 NOT 才命中”才标 `excluded_by_negation`。
+- **补检净增益按全残余集复算并唯一归属**：每个非元数据补检动作都对当前全部未解决
+  遗漏逐条重新验证（不仅是本类目标），每篇最多归属一次（`newly_retrieved_attribution`
+  记录首次归属）；`sum(marginal_gain) == total_marginal_gain == |newly_retrieved_ids|`，
+  `residual_missed = 初始遗漏 − newly_retrieved_ids − log_verification_ids`。交换动作
+  顺序不改变并集、最终残余或停止理由，只可能改变首次归属。原查询本就满足的记录
+  单列 `log_verification`（日志/响应核查），**不计入**补检新增强度
+  `total_marginal_gain`/`coverage_after_offline_upper_bound`；身份待核
+  (`identifier_anomaly`) 与撤稿/不可用记录永不计为新增。每条新命中都用新查询自己的
+  表达式/字段/年份窗复核，无法验证者进入 `excluded_targets` 并写原因；条件重复的
+  零增益动作不重复执行，元数据修复动作只做一次。停止理由带 `stop_reason_code` 并与
+  `residual_actionable` 一致。必须真实重跑后才可宣称“遗漏已下降”；
+  `supplementary_search.caveat` 里明说。
+- **身份冲突完整导出**：参考集去重冲突与匹配阶段出现的全部标识冲突都进入
+  `identity_conflicts.items[]`（参考对/参考-检索对），每个候选保留 DOI/PMID/
+  title/year/authors、`source`、`database`、`query_id` 与冲突字段；`identity_conflicts.csv`
+  逐候选展开同一清单（无冲突时仅表头）。严格命中旁的冲突候选记入
+  `conflicting_candidates_ignored` 且不改变原严格命中；冲突永不计为严格命中或补检新增。
+- **人工复核清单完整**：`closed_loop_review.review_queue[]` 覆盖所有身份冲突涉及参考项
+  与全部 fuzzy 待裁决参考项（`sample` 仍只是固定每 5 篇抽检），逐项带冲突 id、
+  匹配规则、匹配记录与候选记录 id；`human_agreement` 保持 null 不自动填。
 
 ## 7. 自查
 
@@ -89,5 +107,6 @@ python3 scripts/selfcheck.py --result /app/output/result.json --case /input/case
 ```
 
 从 `result.json` 重新计数覆盖率分子分母、逐条命中状态、漏检分类、补检增益与矩阵
-一致性，校验 PNG/PDF 是真实格式、`case_id` 与输入一致、`output_contract` 字段存在
+一致性，校验身份冲突清单/复核队列/逐篇 JSON/`identity_conflicts.csv` 四处一致、
+PNG/PDF 是真实格式、`case_id` 与输入一致、`output_contract` 字段存在
 且类型不违背声明；任何不一致以非零退出码报失败。
