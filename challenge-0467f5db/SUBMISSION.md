@@ -1,7 +1,7 @@
 # 检索覆盖率与遗漏分析 Skill — 提交说明
 
 本文件说明本次提交解决的问题、作品用法与相对基线的增益。作品本体为 `SKILL.md`
-（`name: search-coverage-gap-matrix`，v0.2.2）及其文本资源（`references/`、`scripts/`、
+（`name: search-coverage-gap-matrix`，v0.2.4）及其文本资源（`references/`、`scripts/`、
 `examples/`、`tests/`）。全部为离线确定性 Python 标准库实现，无网络、无 LLM。
 
 ## 好任务
@@ -27,7 +27,7 @@ python3 scripts/coverage_analysis.py --case /input/case.json --out /app/output
 python3 scripts/selfcheck.py --result /app/output/result.json --case /input/case.json
 ```
 
-关键流程与 v0.2.0–v0.2.2 改进（均针对可复现的基线缺陷，附回归测试）：
+关键流程与 v0.2.0–v0.2.4 改进（均针对可复现的基线缺陷，附回归测试）：
 
 1. **参考集冻结与冲突感知去重**：按 DOI/PMID 与标题+作者+年份安全合并重复；
    同名但标识冲突的记录不合并、保留并记入 `identifier_conflicts`；合并时不可用状态取并集；
@@ -57,10 +57,19 @@ python3 scripts/selfcheck.py --result /app/output/result.json --case /input/case
    `retrieval_links`；严格命中保持原状态且冲突不计严格命中或补检新增；
    `closed_loop_review.review_queue[]` 完整覆盖所有冲突参考项与 fuzzy 参考项，
    原有 3 份主表 CSV 逐字节不变，无冲突时导出为空且 CSV 仅表头。
+7. **原生 Crossref / EuropePMC / 出版方字段归一化**：题目实际案例为 source-bound，
+   输入含真实 Crossref/EuropePMC/publisher 响应。引擎归一化原生字段——Crossref
+   `title` 列表取首项、`author` 对象取 `family` 为姓氏、`published-print`/
+   `published-online`/`issued` 的 `date-parts` 取年份；EuropePMC `authorString`
+   按键来源区分——`authorString` 按 `,`/`;` 拆“姓 名首字母”取姓、`pubYear` 取年份，
+   而通用 `authors`/`author` 字符串保留“姓, 名”单作者语义，不会把 given name 误切成
+   第二个作者——使无标识符记录也能按标题+作者+年份严格
+   命中，年份窗/时间截断归因不再因原生形态而失去年份（回归见 88 项断言中的
+   source-bound 一组）。
 
 最小示例见 `examples/fixture_case.json`（本地自测夹具 `LOCAL-FIXTURE-COVERAGE-001`，
 非官方案例、非预置答案），说明与示意输出见 `references/usage.md`。回归测试
-`tests/regression_probes.py` 覆盖 80 项断言（年份/Unicode/DOI/空集与缺失/去重冲突/
+`tests/regression_probes.py` 覆盖 88 项断言（年份/Unicode/DOI/空集与缺失/去重冲突/
 跨库隔离/否定与邻近/字段限制/标识歧义确定性/空参考集渲染/夹具重跑确定性/身份冲突
 完整导出与自查拒收等）。
 
@@ -75,9 +84,9 @@ python3 scripts/selfcheck.py --result /app/output/result.json --case /input/case
   经新查询表达式校验，`identifier_anomaly` 动作增益 0 且仅一次；残余可行动 `R10` 与
   不可用 `R11` 分离；离线上界 0.75；`selfcheck.py` 14 项断言全部通过；同输入同目录重跑
   `result.json` 完全一致；身份冲突导出为空且 `identity_conflicts.csv` 仅表头。
-- 80 项回归断言全部通过，其中针对基线曾出现的崩溃/误判（混合年份类型、NFC/NFD、
+- 88 项回归断言全部通过，其中针对基线曾出现的崩溃/误判（混合年份类型、NFC/NFD、
   IL-2/IL-6、DOI 形态、空检索、缺失检索、标识冲突、跨库污染、否定/邻近、空参考集渲染、
-  case_id 内外层、合同类型）逐一验证。
+  case_id 内外层、合同类型、原生 Crossref/EuropePMC 字段形态）逐一验证。
 - 身份冲突完整导出的 6 组本地重放（无冲突对照、单冲突、双冲突正反序、严格命中旁
   PMID 冲突、参考对冲突）全部通过：冲突清单候选与 `database`/`query_id` 可回连输入、
   逐篇 JSON/复核队列/CSV 一致，覆盖率与补检增益在修改前后完全相同，原有 3 份 CSV

@@ -64,6 +64,15 @@ python3 scripts/selfcheck.py  --result /app/output/result.json --case /input/cas
 - **空检索集 / 缺检索集**：显式空集 → 覆盖率 0 并逐条归因；字段缺失 → `null` + 明确
   error，两者都不静默。
 - **年份类型**：接受 int / 日期字符串；拒绝 bool 与小数年份（视为未知，不崩）。
+- **原生 Crossref / EuropePMC / 出版方字段形态**：题目实际案例为 source-bound
+  （真实 Crossref/EuropePMC/publisher 响应）。引擎会归一化这些原生字段——Crossref 的
+  `title` 取列表首项为字符串、`author` 对象取 `family` 为姓氏、`published-print`/
+  `published-online`/`issued` 的 `date-parts` 取年份；EuropePMC 的 `authorString`
+  按 `,`/`;` 拆成“姓 名首字母”再取姓、`pubYear` 直接取年份（仅 `authorString`/`author_string`
+  按键名触发多作者切分，通用 `authors`/`author` 字符串保留“姓, 名”单作者语义）。
+  归一化后与扁平字段
+  （`year`/`authors`/`title` 字符串）得到一致的命中与归因：无标识符记录也能靠
+  标题+作者+年份严格命中，年份窗/时间截断归因不再因原生字段形态而失去年份。
 - **Unicode / 希腊字母 / 短数字词**：NFKD + 去组合符 + 希腊字母转名，
   NFC/NFD 标题等价；`IL-2` 与 `IL-6` 因数字 token 保留而不会混同。
 - **DOI 形态**：解码 URL 百分号、去 `doi:`/URL 前缀、保留成对括号、去尾部标点，

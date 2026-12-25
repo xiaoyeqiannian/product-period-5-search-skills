@@ -395,25 +395,80 @@ def norm_title(value):
     return " ".join(norm_title_tokens(value))
 
 
+def _title_text(rec):
+    """Extract a title string from native provider shapes.
+
+    Crossref returns ``title`` as a one-element list, EuropePMC as a plain
+    string. Both must normalise to the same token sequence for matching.
+    """
+    if not isinstance(rec, dict):
+        return ""
+    t = rec.get("title")
+    if isinstance(t, (list, tuple)):
+        t = " ".join(str(x) for x in t if x not in (None, "")).strip()
+    return str(t).strip() if t not in (None, "") else ""
+
+
 def _year_of(rec):
     if not isinstance(rec, dict):
         return None
     raw = _get_first(rec, ("year", "publication_year", "pub_year",
-                           "published_year", "publication_date", "date"), None)
-    return to_year(raw)
+                           "published_year", "pubYear", "publicationYear",
+                           "year_published", "publication_date", "date"), None)
+    y = to_year(raw)
+    if y is not None:
+        return y
+    # native Crossref/publisher date objects: {"date-parts": [[yyyy, m, d]]}
+    for k in ("published-print", "published-online", "published",
+              "issued", "created", "publishedPrint", "publishedOnline",
+              "print", "online", "print-issn", "online-issn"):
+        v = rec.get(k)
+        if isinstance(v, dict):
+            dp = v.get("date-parts") or v.get("dateParts")
+            if isinstance(dp, list) and dp:
+                first = dp[0]
+                if isinstance(first, (list, tuple)) and first:
+                    y = to_year(first[0])
+                elif first not in (None, ""):
+                    y = to_year(first)
+                if y is not None:
+                    return y
+            y = to_year(v.get("date_time")) or to_year(v.get("timestamp"))
+            if y is not None:
+                return y
+    return None
 
 
 def author_surnames(rec):
     if not isinstance(rec, dict):
         return []
-    authors = _get_first(rec, ("authors", "author", "author_names",
-                               "authors_list"), [])
-    if isinstance(authors, str):
-        authors = [authors]
+    # EuropePMC ``authorString`` uses "Surname IN, Surname IN, ...": comma/semicolon
+    # separates *multiple* authors, so split there. Generic ``authors``/``author``/
+    # ``author_names``/``authors_list`` strings may instead use "Surname, Given" for a
+    # *single* author — keep those intact so the per-token "Surname, Given" handling
+    # below yields the surname instead of splitting the given name into a fake second
+    # author. Only the explicit EuropePMC key triggers multi-author splitting.
+    if "authorString" in rec or "author_string" in rec:
+        authors = _get_first(rec, ("authorString", "author_string"), [])
+        if isinstance(authors, str):
+            if "," in authors or ";" in authors:
+                authors = [s.strip() for s in re.split(r"[,;]", authors) if s.strip()]
+            else:
+                authors = [authors]
+    else:
+        authors = _get_first(rec, ("authors", "author", "author_names",
+                                   "authors_list"), [])
+        if isinstance(authors, str):
+            authors = [authors]
     out = []
     for a in _as_list(authors):
         if isinstance(a, dict):
-            a = a.get("name") or a.get("full_name") or a.get("surname") or ""
+            # Crossref/publisher ``author`` objects: surname is the ``family``
+            # field; fall back to a single full-name string when only that exists.
+            fam = (a.get("family") or a.get("surname") or a.get("last_name")
+                   or a.get("lastName"))
+            a = fam if fam else (a.get("name") or a.get("full_name")
+                                 or a.get("fullName") or a.get("given") or "")
         s = str(a).strip()
         if not s:
             continue
@@ -455,7 +510,10 @@ def _initialise_meta(r):
     r["_doi"] = norm_doi(_get_first(r, ("doi", "DOI", "Doi")))
     r["_pmid"] = norm_pmid(_get_first(r, ("pmid", "PMID", "pm_id",
                                          "PubMed_ID")))
-    r["_title_tokens"] = norm_title_tokens(r.get("title"))
+    title = _title_text(r)
+    if title:
+        r["title"] = title
+    r["_title_tokens"] = norm_title_tokens(title)
     r["_surnames"] = author_surnames(r)
     r["_year"] = _year_of(r)
     return r

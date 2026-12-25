@@ -587,6 +587,65 @@ try:
     ok("selfcheck rejects conflict export with a dropped candidate",
        bad_sc.returncode != 0)
 
+# native Crossref / EuropePMC / publisher response shapes
+    ok("crossref title list normalised",
+       E.norm_title_tokens(["Long-term renal outcomes after checkpoint"])
+       == E.norm_title_tokens("Long-term renal outcomes after checkpoint"))
+    ok("crossref family parsed as surname",
+       E.author_surnames({"author": [{"given": "Ada", "family": "Keller"}]})
+       == ["keller"])
+    ok("crossref date-parts year extracted",
+       E._year_of({"published-print": {"date-parts": [[2019, 3, 1]]}}) == 2019)
+    ok("crossref issued year extracted",
+       E._year_of({"issued": {"date-parts": [[2017]]}}) == 2017)
+    ok("europepmc authorString parsed",
+       E.author_surnames({"authorString": "Yu S, Liu T, Zhao W"})
+       == ["yu", "liu", "zhao"])
+    ok("europepmc pubYear extracted",
+       E._year_of({"pubYear": 2005}) == 2005)
+
+    src_case = {
+        "case_id": "SRC-BOUND-PROBE",
+        "reference_set": [
+            {"id": "R01",
+             "title": ["Long-term renal outcomes after checkpoint inhibitor therapy"],
+             "author": [{"given": "Ada", "family": "Keller"},
+                        {"given": "Bo", "family": "Ng"}],
+             "published-print": {"date-parts": [[2019, 3, 1]]},
+             "source": "Crossref", "availability": "full_text"},
+            {"id": "R02",
+             "title": "Microbiome and immune checkpoint blockade in lung cancer",
+             "authorString": "Yu S, Liu T, Zhao W", "pubYear": 2005,
+             "source": "EuropePMC", "availability": "full_text"},
+        ],
+        "retrieved": [
+            {"record_id": "D01", "database": "Crossref",
+             "title": ["Long-term renal outcomes after checkpoint inhibitor therapy"],
+             "author": [{"given": "Ada", "family": "Keller"}],
+             "published-print": {"date-parts": [[2019, 3, 1]]}},
+        ],
+        "queries": [
+            {"query_id": "Q1", "database": "Crossref",
+             "expression": "renal outcomes checkpoint inhibitor therapy",
+             "fields": ["title"], "year_from": 2015, "year_to": 2022},
+            {"query_id": "Q2", "database": "EuropePMC",
+             "expression": "microbiome immune checkpoint blockade lung cancer",
+             "fields": ["title"], "year_from": 2015, "year_to": 2022},
+        ],
+    }
+    r_src, rc_src, sc_src, se_src = run(src_case, "src_bound", tmp)
+    pr = {p["reference_id"]: p for p in r_src["coverage"]["per_reference"]}
+    ok("identifier-less crossref ref strict-hit via title+author+year",
+       pr["R01"]["status"] == "strict_hit" and
+       pr["R01"]["match"]["rule"] == "title_author_year_exact" and
+       pr["R01"]["year"] == 2019,
+       json.dumps(pr.get("R01", {}), ensure_ascii=False))
+    ok("europepmc pubYear drives time_window_truncation",
+       pr["R02"]["status"] == "missed" and pr["R02"]["year"] == 2005 and
+       r_src["coverage"].get("gap_taxonomy_counts", {}).get(
+           "time_window_truncation") == 1 and rc_src == 0,
+       sc_src + se_src)
+
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
